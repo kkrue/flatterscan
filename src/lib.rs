@@ -16,7 +16,7 @@ mod raster;
 mod spine;
 mod split;
 
-pub use book::{book_pages, is_picture, is_spread, same_spread, BookOptions, BookPages};
+pub use book::{book_pages, is_picture, is_spread, same_spread, upright, BookOptions, BookPages};
 pub use image;
 pub use matching::Rigid;
 pub use pdf::write_pdf;

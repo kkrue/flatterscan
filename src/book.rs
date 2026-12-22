@@ -80,6 +80,13 @@ pub fn same_spread(a: &RgbImage, b: &RgbImage, dpi: Option<f32>) -> bool {
     align(&a, &b, dpi, |_| true, |_| true).is_some_and(|(_, n)| n >= 60)
 }
 
+/// The page turned so its text reads normally. Unchanged if there's too
+/// little text to be sure.
+pub fn upright(img: &RgbImage, dpi: Option<f32>) -> RgbImage {
+    let (turns, sure) = quarter_turns(img, dpi.unwrap_or_else(|| guess_dpi(img)));
+    turned(img, if sure >= 15 { turns } else { 0 })
+}
+
 /// Is this page a full-page picture, with next to no text or bare paper?
 pub fn is_picture(img: &RgbImage, dpi: Option<f32>) -> bool {
     let dpi = dpi.unwrap_or_else(|| guess_dpi(img));
@@ -129,7 +136,7 @@ pub fn book_pages(scans: &[RgbImage], opt: &BookOptions) -> Result<BookPages> {
     }
     let dpi = opt.dpi.unwrap_or_else(|| guess_dpi(&scans[0]));
     let mut notes = Vec::new();
-    let mut scans = upright(scans, dpi, opt, &mut notes)?;
+    let mut scans = upright_all(scans, dpi, opt, &mut notes)?;
     let found: Vec<Option<Spine>> = scans.par_iter().map(|s| spine::find(s, dpi)).collect();
     let mut ready = Vec::new();
     for (i, s) in found.into_iter().enumerate() {
@@ -171,7 +178,7 @@ pub fn book_pages(scans: &[RgbImage], opt: &BookOptions) -> Result<BookPages> {
 }
 
 /// Turns every scan so the text reads normally.
-fn upright(scans: &[RgbImage], dpi: f32, opt: &BookOptions, notes: &mut Vec<String>) -> Result<Vec<RgbImage>> {
+fn upright_all(scans: &[RgbImage], dpi: f32, opt: &BookOptions, notes: &mut Vec<String>) -> Result<Vec<RgbImage>> {
     let votes: Vec<(u8, usize)> = scans.par_iter().map(|s| quarter_turns(s, dpi)).collect();
     // Trust the scan with the clearest text, and turn the other to match it.
     let lead = if opt.turns.is_some() { 0 } else { (0..scans.len()).max_by_key(|&i| votes[i].1).unwrap_or(0) };

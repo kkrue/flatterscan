@@ -1,7 +1,7 @@
 //! Made-up spreads with known answers, so no real book pages are needed.
 use image::imageops::{rotate180, rotate270, rotate90};
 use image::{Rgb, RgbImage};
-use flatterscan::{book_pages, is_picture, is_spread, same_spread, BookOptions};
+use flatterscan::{book_pages, is_picture, is_spread, same_spread, upright, BookOptions};
 
 const DPI: f32 = 150.0;
 const W: u32 = 1650;
@@ -167,4 +167,14 @@ fn other_text() -> RgbImage {
         let y2 = if (105..H - 120).contains(&y) { 105 + ((line * 11 + 3) % 36) * 28 + (y - 105) % 28 } else { y };
         *f.get_pixel(x2, y2.min(H - 1))
     })
+}
+
+#[test]
+fn single_pages_are_put_upright() {
+    let page = flat(false);
+    for turned in [page.clone(), rotate90(&page), rotate180(&page), rotate270(&page)] {
+        assert!(upright(&turned, Some(DPI)) == page);
+    }
+    let blank = RgbImage::from_pixel(400, 300, Rgb([250, 250, 250]));
+    assert_eq!(upright(&blank, Some(DPI)).dimensions(), (400, 300));
 }
