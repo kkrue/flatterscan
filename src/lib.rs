@@ -11,6 +11,7 @@
 mod book;
 mod matching;
 mod orient;
+mod page;
 mod pdf;
 mod raster;
 mod spine;
@@ -19,6 +20,7 @@ mod split;
 pub use book::{book_pages, is_picture, is_spread, same_spread, upright, BookOptions, BookPages};
 pub use image;
 pub use matching::Rigid;
+pub use page::{cut_page, find_page, PageBox};
 pub use pdf::write_pdf;
 pub use split::{split_photos, Photo, SplitOptions};
 

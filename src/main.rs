@@ -47,6 +47,21 @@ fn run() -> Result<()> {
     match args.next().as_deref() {
         Some("book") => {}
         Some("split") => return split(args),
+        // For testing: the paper found on each scan; what's kept goes beside it as .cut.png.
+        Some("page") => {
+            for f in args.map(PathBuf::from) {
+                let img = load(&f)?;
+                let start = std::time::Instant::now();
+                match flatterscan::find_page(&img, stored_dpi(&f)) {
+                    Some(b) => {
+                        println!("{}: {b:?} in {:?}", f.display(), start.elapsed());
+                        flatterscan::cut_page(&img, &b).save(f.with_extension("cut.png"))?;
+                    }
+                    None => println!("{}: kept whole, in {:?}", f.display(), start.elapsed()),
+                }
+            }
+            return Ok(());
+        }
         // For testing: what FlatterScan makes of each file, and which belong together.
         Some("check") => {
             let files: Vec<PathBuf> = args.map(PathBuf::from).collect();

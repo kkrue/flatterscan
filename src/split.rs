@@ -29,19 +29,19 @@ pub struct Photo {
     pub note: Option<String>,
 }
 
-type Pt = (f64, f64);
+pub(crate) type Pt = (f64, f64);
 
 /// A tilted box: middle, tilt, and how far each side is from the middle
 /// (left, top, right, bottom, seen with the tilt taken out).
 #[derive(Clone, Debug)]
-struct Frame {
-    mid: Pt,
-    angle: f64,
-    reach: [f64; 4],
+pub(crate) struct Frame {
+    pub mid: Pt,
+    pub angle: f64,
+    pub reach: [f64; 4],
 }
 
 impl Frame {
-    fn at(&self, u: f64, v: f64) -> Pt {
+    pub fn at(&self, u: f64, v: f64) -> Pt {
         let (s, c) = self.angle.sin_cos();
         (self.mid.0 + c * u - s * v, self.mid.1 + s * u + c * v)
     }
@@ -95,7 +95,7 @@ pub fn split_photos(scan: &RgbImage, opt: &SplitOptions) -> Vec<Photo> {
 }
 
 /// The lid is the most common light level.
-fn lid_level(g: &Gray) -> f32 {
+pub(crate) fn lid_level(g: &Gray) -> f32 {
     let mut n = [0u32; 256];
     g.px.iter().for_each(|v| n[v.round() as usize] += 1);
     let near = |i: usize| (i.saturating_sub(1)..=(i + 1).min(255)).map(|j| n[j]).sum::<u32>();
@@ -131,17 +131,17 @@ fn blobs(g: &Gray, limit: f32, smallest: f32) -> Vec<(Frame, f64)> {
     found.into_iter().filter(|p| p.narrow() >= smallest).map(|p| (p.frame, p.fill)).collect()
 }
 
-struct Piece {
-    pts: Vec<Pt>,
+pub(crate) struct Piece {
+    pub pts: Vec<Pt>,
     /// How much was shaved off to separate it from a neighbour.
     grow: usize,
-    frame: Frame,
+    pub frame: Frame,
     /// Share of the box that is filled; near 1 for a real print.
-    fill: f64,
+    pub fill: f64,
 }
 
 impl Piece {
-    fn new(pts: Vec<Pt>, grow: usize) -> Piece {
+    pub fn new(pts: Vec<Pt>, grow: usize) -> Piece {
         let hull = hull(&pts);
         let mut frame = tightest_box(&hull);
         let r = frame.reach;
@@ -150,14 +150,14 @@ impl Piece {
         Piece { pts, grow, frame, fill }
     }
 
-    fn narrow(&self) -> f32 {
+    pub fn narrow(&self) -> f32 {
         let r = self.frame.reach;
         (r[0] + r[2]).min(r[1] + r[3]) as f32
     }
 }
 
 /// Connected groups of set pixels. Clears the mask.
-fn flood(on: &mut [bool], w: usize) -> Vec<Vec<Pt>> {
+pub(crate) fn flood(on: &mut [bool], w: usize) -> Vec<Vec<Pt>> {
     let h = on.len() / w;
     let mut found = Vec::new();
     let mut stack = Vec::new();
@@ -273,7 +273,7 @@ fn tightest_box(h: &[Pt]) -> Frame {
 
 /// Moves each side of the box onto the print's real edge. The rough box also
 /// holds the soft shadow a print casts on the lid.
-fn settle(m: &GrayImage, mut fr: Frame, limit: f32, dpi: f64) -> Frame {
+pub(crate) fn settle(m: &GrayImage, mut fr: Frame, limit: f32, dpi: f64) -> Frame {
     let (w, h) = (m.width() as f64, m.height() as f64);
     let get = |p: Pt| {
         let (x, y) = (p.0.round(), p.1.round());
