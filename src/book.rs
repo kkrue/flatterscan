@@ -42,6 +42,56 @@ pub struct BookPages {
     pub notes: Vec<String>,
 }
 
+/// Is this a scan of an open book? True only when the fold shows and paper
+/// darkens toward it, so ordinary pages, cards and photos are left alone.
+/// Works sideways and upside down.
+pub fn is_spread(img: &RgbImage, dpi: Option<f32>) -> bool {
+    let dpi = dpi.unwrap_or_else(|| guess_dpi(img));
+    let (turns, _) = quarter_turns(img, dpi);
+    // The fold runs up and down once the text is upright; try the other way
+    // too, in case there was too little text to tell.
+    [turns, turns + 1].iter().any(|t| {
+        let img = turned(img, *t);
+        let Some(spine) = spine::find(&img, dpi) else { return false };
+        let s = Scan { px: Raster::from_rgb(&img), img: RgbImage::default(), spine };
+        let reach = (1.42 * dpi) as usize;
+        if s.page_width(Side::Left).min(s.page_width(Side::Right)) < 1.3 * reach as f32 {
+            return false;
+        }
+        [Side::Left, Side::Right].iter().any(|side| {
+            shade(&s, *side, dpi, reach).is_some_and(|sh| {
+                let v: Vec<f32> = sh.average().v[0].iter().map(|p| luma(*p)).collect();
+                let part = |a: f32, b: f32| {
+                    let (a, b) = ((a * dpi) as usize, (b * dpi) as usize);
+                    v[a..b].iter().sum::<f32>() / (b - a) as f32
+                };
+                // Dark at the fold, lighter a little out, flat after that.
+                let (near, mid, far) = (part(0.03, 0.12), part(0.3, 0.45), part(1.1, 1.4));
+                near < 0.88 * far && near < mid && mid > 0.6 * far
+            })
+        })
+    })
+}
+
+/// Do these two scans show the same spread (either way round)?
+pub fn same_spread(a: &RgbImage, b: &RgbImage, dpi: Option<f32>) -> bool {
+    let dpi = dpi.unwrap_or_else(|| guess_dpi(a));
+    let (a, b) = (spots(a, dpi), spots(b, dpi));
+    align(&a, &b, dpi, |_| true, |_| true).is_some_and(|(_, n)| n >= 60)
+}
+
+/// Is this page a full-page picture, with next to no text or bare paper?
+pub fn is_picture(img: &RgbImage, dpi: Option<f32>) -> bool {
+    let dpi = dpi.unwrap_or_else(|| guess_dpi(img));
+    let g = crate::raster::Gray::shrunk(img, (dpi / 50.0).max(1.0));
+    let paper = g.px.iter().filter(|v| **v > 200.0).count() as f32 / g.px.len() as f32;
+    paper < 0.3 && quarter_turns(img, dpi).1 < 40
+}
+
+fn guess_dpi(i: &RgbImage) -> f32 {
+    (i.width().max(i.height()) as f32 / 11.0).clamp(75.0, 1200.0)
+}
+
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Side {
     Left,
@@ -77,10 +127,7 @@ pub fn book_pages(scans: &[RgbImage], opt: &BookOptions) -> Result<BookPages> {
     if scans.is_empty() || scans.len() > 2 {
         bail!("expected one or two scans of the same spread, got {}", scans.len());
     }
-    let dpi = opt.dpi.unwrap_or_else(|| {
-        let i = &scans[0];
-        (i.width().max(i.height()) as f32 / 11.0).clamp(75.0, 1200.0)
-    });
+    let dpi = opt.dpi.unwrap_or_else(|| guess_dpi(&scans[0]));
     let mut notes = Vec::new();
     let mut scans = upright(scans, dpi, opt, &mut notes)?;
     let found: Vec<Option<Spine>> = scans.par_iter().map(|s| spine::find(s, dpi)).collect();

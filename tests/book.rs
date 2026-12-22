@@ -1,7 +1,7 @@
 //! Made-up spreads with known answers, so no real book pages are needed.
 use image::imageops::{rotate180, rotate270, rotate90};
 use image::{Rgb, RgbImage};
-use flatterscan::{book_pages, BookOptions};
+use flatterscan::{book_pages, is_picture, is_spread, same_spread, BookOptions};
 
 const DPI: f32 = 150.0;
 const W: u32 = 1650;
@@ -139,4 +139,32 @@ fn pdf_has_both_pages() {
     flatterscan::write_pdf(&[&p, &p], 300.0, 90, &mut out).unwrap();
     let s = String::from_utf8_lossy(&out);
     assert!(s.starts_with("%PDF") && s.contains("/Count 2") && s.contains("/MediaBox [0 0 72.00 144.00]"));
+}
+
+#[test]
+fn spreads_are_told_from_ordinary_pages() {
+    let (text, mixed) = (flat(false), flat(true));
+    let (a, b) = (scanned(&text, true), scanned(&text, false));
+    let d = Some(DPI);
+    for s in [&a, &rotate180(&b), &rotate90(&a), &scanned(&mixed, true)] {
+        assert!(is_spread(s, d));
+    }
+    // The same print lying flat, with no fold: a poster or a two-column page.
+    assert!(!is_spread(&text, d));
+    assert!(!is_spread(&RgbImage::from_pixel(W, H, Rgb([250, 250, 250])), d));
+    assert!(same_spread(&a, &rotate180(&b), d));
+    assert!(!same_spread(&a, &scanned(&other_text(), true), d));
+    let p = book_pages(&[scanned(&mixed, true), rotate180(&scanned(&mixed, false))], &opt()).unwrap();
+    assert!(!is_picture(&p.left, d) && is_picture(&p.right, d));
+}
+
+/// The same layout with different words: lines moved about.
+fn other_text() -> RgbImage {
+    let f = flat(false);
+    RgbImage::from_fn(W, H, |x, y| {
+        let line = y.saturating_sub(105) / 28;
+        let x2 = if x < 800 { (x + 97 * (line * 5 % 7 + 1)) % 800 } else { x };
+        let y2 = if (105..H - 120).contains(&y) { 105 + ((line * 11 + 3) % 36) * 28 + (y - 105) % 28 } else { y };
+        *f.get_pixel(x2, y2.min(H - 1))
+    })
 }

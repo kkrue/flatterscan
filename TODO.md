@@ -7,7 +7,8 @@ Agreed order (Dec 22, 2026). Each step waits for a go-ahead.
 - [ ] Front and back: two sides of a postcard or photo, trimmed, straightened, matched in size; side by side, stacked, or a two-page PDF
 - [ ] Stitch: overlapping pieces of a map or big page, any order or rotation; two pieces first, then more; nudge a piece by hand
 - [ ] Standalone drag-and-drop app
-- [ ] Plug into DocBox, then Recipe Box
+- [x] Plug into Recipe Box (Dec 22, 2026; needs FlatterScan on GitHub before Recipe Box's next release)
+- [ ] Plug into DocBox
 
 Ideas
 - Show the suggested cut at the fold and let it be dragged (standalone app)

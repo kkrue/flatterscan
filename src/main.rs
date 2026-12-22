@@ -47,6 +47,23 @@ fn run() -> Result<()> {
     match args.next().as_deref() {
         Some("book") => {}
         Some("split") => return split(args),
+        // For testing: what FlatterScan makes of each file, and which belong together.
+        Some("check") => {
+            let files: Vec<PathBuf> = args.map(PathBuf::from).collect();
+            let imgs = files.iter().map(|f| load(f)).collect::<Result<Vec<_>>>()?;
+            for (f, i) in files.iter().zip(&imgs) {
+                let d = stored_dpi(f);
+                println!("{}: spread {}, picture {}", f.display(), flatterscan::is_spread(i, d), flatterscan::is_picture(i, d));
+            }
+            for a in 0..imgs.len() {
+                for b in a + 1..imgs.len() {
+                    if flatterscan::same_spread(&imgs[a], &imgs[b], stored_dpi(&files[a])) {
+                        println!("same: {} + {}", files[a].display(), files[b].display());
+                    }
+                }
+            }
+            return Ok(());
+        }
         Some("--version") => {
             println!("flatterscan {}", env!("CARGO_PKG_VERSION"));
             return Ok(());
@@ -178,15 +195,5 @@ fn split(mut args: impl Iterator<Item = String>) -> Result<()> {
 fn stored_dpi(p: &Path) -> Option<f32> {
     let mut b = [0u8; 18];
     File::open(p).ok()?.read_exact(&mut b).ok()?;
-    if b[..4] != [0xFF, 0xD8, 0xFF, 0xE0] || &b[6..10] != b"JFIF" {
-        return None;
-    }
-    let d = u16::from_be_bytes([b[14], b[15]]) as f32;
-    let d = match b[13] {
-        1 => d,
-        2 => d * 2.54,
-        _ => return None,
-    };
-    // 72 and 96 are usually a program's filler, not a scanner's setting.
-    (d >= 100.0).then_some(d)
+    flatterscan::stored_dpi(&b)
 }

@@ -16,8 +16,25 @@ mod raster;
 mod spine;
 mod split;
 
-pub use book::{book_pages, BookOptions, BookPages};
+pub use book::{book_pages, is_picture, is_spread, same_spread, BookOptions, BookPages};
 pub use image;
 pub use matching::Rigid;
 pub use pdf::write_pdf;
 pub use split::{split_photos, Photo, SplitOptions};
+
+/// The resolution a scanner wrote into a JPEG, if it did. `head` is the start
+/// of the file; 18 bytes are enough.
+pub fn stored_dpi(head: &[u8]) -> Option<f32> {
+    let b = head.get(..18)?;
+    if b[..4] != [0xFF, 0xD8, 0xFF, 0xE0] || &b[6..10] != b"JFIF" {
+        return None;
+    }
+    let d = u16::from_be_bytes([b[14], b[15]]) as f32;
+    let d = match b[13] {
+        1 => d,
+        2 => d * 2.54,
+        _ => return None,
+    };
+    // 72 and 96 are usually a program's filler, not a scanner's setting.
+    (d >= 100.0).then_some(d)
+}
