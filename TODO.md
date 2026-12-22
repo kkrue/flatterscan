@@ -1,0 +1,13 @@
+# To do
+
+Agreed order (Dec 22, 2026). Each step waits for a go-ahead.
+
+- [ ] Book pages: try two or three other books (plain text, white pages both sides, old yellow paper, a small book that leaves glass showing)
+- [ ] Front and back: two sides of a postcard or photo, trimmed, straightened, matched in size; side by side, stacked, or a two-page PDF
+- [ ] Stitch: overlapping pieces of a map or big page, any order or rotation; two pieces first, then more; nudge a piece by hand
+- [ ] Standalone drag-and-drop app
+- [ ] Plug into DocBox, then Recipe Box
+
+Ideas
+- Show the suggested cut at the fold and let it be dragged (standalone app)
+- Trim bare scanner glass around small books
