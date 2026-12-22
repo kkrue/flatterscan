@@ -1,14 +1,14 @@
-//! Command line for the Platen library.
+//! Command line for the FlatterScan library.
 use anyhow::{bail, Context, Result};
-use platen::{book_pages, split_photos, write_pdf, BookOptions, SplitOptions};
+use flatterscan::{book_pages, split_photos, write_pdf, BookOptions, SplitOptions};
 use std::fs::File;
 use std::io::{BufWriter, Read};
 use std::path::{Path, PathBuf};
 
-const HELP: &str = "platen - cleans up flatbed scans
+const HELP: &str = "flatterscan - cleans up flatbed scans
 
-  platen split SCAN...  [-o OUT]     a glass full of photos, one file each
-  platen book SCAN [SCAN2] [-o OUT]  an open book, two flat pages
+  flatterscan split SCAN...  [-o OUT]     a glass full of photos, one file each
+  flatterscan book SCAN [SCAN2] [-o OUT]  an open book, two flat pages
 
 SPLIT
 Lay photos on the glass with a small gap between them. Crooked is fine.
@@ -37,7 +37,7 @@ You shouldn't normally need these:
 
 fn main() {
     if let Err(e) = run() {
-        eprintln!("platen: {e:#}");
+        eprintln!("flatterscan: {e:#}");
         std::process::exit(1);
     }
 }
@@ -48,14 +48,14 @@ fn run() -> Result<()> {
         Some("book") => {}
         Some("split") => return split(args),
         Some("--version") => {
-            println!("platen {}", env!("CARGO_PKG_VERSION"));
+            println!("flatterscan {}", env!("CARGO_PKG_VERSION"));
             return Ok(());
         }
         None | Some("-h" | "--help" | "help") => {
             print!("{HELP}");
             return Ok(());
         }
-        Some(x) => bail!("unknown command \"{x}\"; try: platen --help"),
+        Some(x) => bail!("unknown command \"{x}\"; try: flatterscan --help"),
     }
     let mut opt = BookOptions::default();
     let mut out: Option<PathBuf> = None;
@@ -78,7 +78,7 @@ fn run() -> Result<()> {
                 print!("{HELP}");
                 return Ok(());
             }
-            x if x.starts_with('-') => bail!("unknown option {x}; try: platen --help"),
+            x if x.starts_with('-') => bail!("unknown option {x}; try: flatterscan --help"),
             _ => files.push(a.into()),
         }
     }
@@ -141,7 +141,7 @@ fn split(mut args: impl Iterator<Item = String>) -> Result<()> {
                 print!("{HELP}");
                 return Ok(());
             }
-            x if x.starts_with('-') => bail!("unknown option {x}; try: platen --help"),
+            x if x.starts_with('-') => bail!("unknown option {x}; try: flatterscan --help"),
             _ => files.push(a.into()),
         }
     }

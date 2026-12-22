@@ -1,6 +1,6 @@
 //! Made-up photos laid on a white lid, with the soft shadow a real print casts.
 use image::{Rgb, RgbImage};
-use platen::{split_photos, SplitOptions};
+use flatterscan::{split_photos, SplitOptions};
 
 const DPI: f32 = 200.0;
 
@@ -54,7 +54,7 @@ fn glass(prints: &[Print]) -> RgbImage {
     img
 }
 
-fn check(prints: &[Print]) -> Vec<platen::Photo> {
+fn check(prints: &[Print]) -> Vec<flatterscan::Photo> {
     let got = split_photos(&glass(prints), &SplitOptions { dpi: Some(DPI), ..Default::default() });
     assert_eq!(got.len(), prints.len(), "wrong number of photos: {:?}", got.iter().map(|p| (p.center, p.image.dimensions())).collect::<Vec<_>>());
     for (g, p) in got.iter().zip(prints) {

@@ -1,7 +1,7 @@
 //! Made-up spreads with known answers, so no real book pages are needed.
 use image::imageops::{rotate180, rotate270, rotate90};
 use image::{Rgb, RgbImage};
-use platen::{book_pages, BookOptions};
+use flatterscan::{book_pages, BookOptions};
 
 const DPI: f32 = 150.0;
 const W: u32 = 1650;
@@ -136,7 +136,7 @@ fn a_page_without_a_fold_is_refused() {
 fn pdf_has_both_pages() {
     let p = RgbImage::from_pixel(300, 600, Rgb([200, 0, 0]));
     let mut out = Vec::new();
-    platen::write_pdf(&[&p, &p], 300.0, 90, &mut out).unwrap();
+    flatterscan::write_pdf(&[&p, &p], 300.0, 90, &mut out).unwrap();
     let s = String::from_utf8_lossy(&out);
     assert!(s.starts_with("%PDF") && s.contains("/Count 2") && s.contains("/MediaBox [0 0 72.00 144.00]"));
 }

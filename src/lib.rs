@@ -1,10 +1,10 @@
-//! Platen: cleans up flatbed scans. Images in, images out. No windows, files,
+//! FlatterScan: cleans up flatbed scans. Images in, images out. No windows, files,
 //! database or settings of its own, so any app can use it.
 //!
 //! ```no_run
 //! let a = image::open("scan1.jpg").unwrap().to_rgb8();
 //! let b = image::open("scan2.jpg").unwrap().to_rgb8();
-//! let out = platen::book_pages(&[a, b], &platen::BookOptions::default()).unwrap();
+//! let out = flatterscan::book_pages(&[a, b], &flatterscan::BookOptions::default()).unwrap();
 //! out.left.save("left.png").unwrap();
 //! ```
 
