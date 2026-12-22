@@ -3,7 +3,7 @@ name = "platen"
 version = "0.1.0"
 license = "MIT"
 edition = "2021"
-description = "Makes flatbed scans of books look flat: removes the spine shadow, lamp glare and squeeze"
+description = "Cleans up flatbed scans: splits a glass full of photos, and makes book pages look flat"
 
 [dependencies]
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "tiff"] }

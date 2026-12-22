@@ -1,13 +1,24 @@
 //! Command line for the Platen library.
 use anyhow::{bail, Context, Result};
-use platen::{book_pages, write_pdf, BookOptions};
+use platen::{book_pages, split_photos, write_pdf, BookOptions, SplitOptions};
 use std::fs::File;
 use std::io::{BufWriter, Read};
 use std::path::{Path, PathBuf};
 
-const HELP: &str = "platen - makes flatbed scans of books look flat
+const HELP: &str = "platen - cleans up flatbed scans
 
-  platen book SCAN [SCAN2] [-o OUT]
+  platen split SCAN...  [-o OUT]     a glass full of photos, one file each
+  platen book SCAN [SCAN2] [-o OUT]  an open book, two flat pages
+
+SPLIT
+Lay photos on the glass with a small gap between them. Crooked is fine.
+
+  -o OUT.jpg      makes OUT-1.jpg, OUT-2.jpg... (or .png, .tif)
+                  Default: named after each scan, beside it
+  --dpi N         resolution of the scans, if the file has it wrong
+  --trim N        millimetres to shave off every edge (default 0.2)
+
+BOOK
 
 Scan the open book, turn the book around on the glass, scan it again, and give
 both files here. One scan also works, but glossy paper may keep some lamp glare.
@@ -35,6 +46,7 @@ fn run() -> Result<()> {
     let mut args = std::env::args().skip(1);
     match args.next().as_deref() {
         Some("book") => {}
+        Some("split") => return split(args),
         Some("--version") => {
             println!("platen {}", env!("CARGO_PKG_VERSION"));
             return Ok(());
@@ -76,10 +88,7 @@ fn run() -> Result<()> {
     if opt.dpi.is_none() {
         opt.dpi = stored_dpi(&files[0]);
     }
-    let scans = files
-        .iter()
-        .map(|f| Ok(image::ImageReader::open(f).and_then(|r| r.with_guessed_format()).with_context(|| f.display().to_string())?.decode().with_context(|| f.display().to_string())?.to_rgb8()))
-        .collect::<Result<Vec<_>>>()?;
+    let scans = files.iter().map(|f| load(f)).collect::<Result<Vec<_>>>()?;
     let pages = book_pages(&scans, &opt)?;
     for n in &pages.notes {
         eprintln!("Note: {n}");
@@ -95,15 +104,72 @@ fn run() -> Result<()> {
     }
     for (img, side) in [(&pages.left, "left"), (&pages.right, "right")] {
         let p = out.with_file_name(format!("{}-{side}.{ext}", stem(&out)));
-        if matches!(ext.as_str(), "jpg" | "jpeg") {
-            let f = BufWriter::new(File::create(&p)?);
-            let mut e = image::codecs::jpeg::JpegEncoder::new_with_quality(f, 95);
-            e.set_pixel_density(image::codecs::jpeg::PixelDensity::dpi(pages.dpi.round() as u16));
-            e.encode_image(img)?;
-        } else {
-            img.save(&p).with_context(|| p.display().to_string())?;
+        save(img, &p, pages.dpi)?;
+    }
+    Ok(())
+}
+
+fn load(f: &Path) -> Result<image::RgbImage> {
+    let name = || f.display().to_string();
+    Ok(image::ImageReader::open(f).and_then(|r| r.with_guessed_format()).with_context(name)?.decode().with_context(name)?.to_rgb8())
+}
+
+fn save(img: &image::RgbImage, p: &Path, dpi: f32) -> Result<()> {
+    let ext = p.extension().unwrap_or_default().to_string_lossy().to_lowercase();
+    if matches!(ext.as_str(), "jpg" | "jpeg") {
+        let f = BufWriter::new(File::create(p).with_context(|| p.display().to_string())?);
+        let mut e = image::codecs::jpeg::JpegEncoder::new_with_quality(f, 95);
+        e.set_pixel_density(image::codecs::jpeg::PixelDensity::dpi(dpi.round() as u16));
+        e.encode_image(img)?;
+    } else {
+        img.save(p).with_context(|| p.display().to_string())?;
+    }
+    println!("{}", p.display());
+    Ok(())
+}
+
+fn split(mut args: impl Iterator<Item = String>) -> Result<()> {
+    let mut opt = SplitOptions::default();
+    let (mut out, mut files): (Option<PathBuf>, Vec<PathBuf>) = (None, Vec::new());
+    while let Some(a) = args.next() {
+        let mut val = || args.next().with_context(|| format!("{a} needs a value"));
+        match a.as_str() {
+            "-o" => out = Some(val()?.into()),
+            "--dpi" => opt.dpi = Some(val()?.parse().context("--dpi takes a number")?),
+            "--trim" => opt.trim_mm = val()?.parse().context("--trim takes millimetres")?,
+            "-h" | "--help" => {
+                print!("{HELP}");
+                return Ok(());
+            }
+            x if x.starts_with('-') => bail!("unknown option {x}; try: platen --help"),
+            _ => files.push(a.into()),
         }
-        println!("{}", p.display());
+    }
+    if files.is_empty() {
+        bail!("give at least one scan");
+    }
+    let mut n = 0;
+    for f in &files {
+        let mut o = opt.clone();
+        o.dpi = o.dpi.or_else(|| stored_dpi(f));
+        let photos = split_photos(&load(f)?, &o);
+        if photos.is_empty() {
+            eprintln!("Note: no photos found in {}", f.display());
+        }
+        let base = out.clone().unwrap_or_else(|| f.with_extension("jpg"));
+        if out.is_none() {
+            n = 0;
+        }
+        let ext = base.extension().unwrap_or_default().to_string_lossy().into_owned();
+        let ext = if ext.is_empty() { "jpg".into() } else { ext };
+        for p in &photos {
+            n += 1;
+            let name = format!("{}-{n}.{ext}", base.file_stem().unwrap_or_default().to_string_lossy());
+            save(&p.image, &base.with_file_name(&name), p.dpi)?;
+            if let Some(note) = &p.note {
+                eprintln!("Note: {name}: {note}");
+            }
+        }
     }
     Ok(())
 }

@@ -114,8 +114,11 @@ pub struct Gray {
 impl Gray {
     /// Shrinks by averaging blocks; `f` >= 1 is the factor.
     pub fn shrunk(i: &RgbImage, f: f32) -> Gray {
-        let g: GrayImage = image::imageops::grayscale(i);
-        let (w, h) = ((i.width() as f32 / f) as usize, (i.height() as f32 / f) as usize);
+        Gray::shrunk_gray(&image::imageops::grayscale(i), f)
+    }
+
+    pub fn shrunk_gray(g: &GrayImage, f: f32) -> Gray {
+        let (w, h) = ((g.width() as f32 / f) as usize, (g.height() as f32 / f) as usize);
         let mut px = vec![0.0; w * h];
         px.par_chunks_mut(w).enumerate().for_each(|(y, row)| {
             let (y0, y1) = ((y as f32 * f) as u32, (((y + 1) as f32 * f) as u32).min(g.height()));

@@ -1,12 +1,24 @@
 # Platen
 
-Makes flatbed scans of books look flat. It removes the dark shadow at the fold,
-the scanner lamp's glare on glossy paper, and the squeezed strip where the page
-rises off the glass, then gives you one finished picture per page.
+Cleans up flatbed scans. Everything runs on your own computer. No account, no
+cloud, no AI service.
 
-Everything runs on your own computer. No account, no cloud, no AI service.
+- **Split**: cover the glass with photos, scan once, get one straightened file each.
+- **Book**: scan an open book, get two flat pages without the shadow at the fold,
+  the lamp's glare, or the squeezed strip where the page rises off the glass.
 
-## Scanning
+## Photos
+
+`platen split scan.jpg` makes `scan-1.jpg`, `scan-2.jpg`... beside the scan, in
+reading order. Give it as many scans as you like. The scans are never changed.
+
+- Leave a small gap between photos: 1/8 inch is comfortable. Crooked is fine.
+- No dark paper needed. White borders stay on.
+- Photos keep the way up they had on the glass.
+- Photos that touch come out as one. Platen says so when the shape gives it away,
+  but two touching prints of the same width look like one tall print.
+
+## Books
 
 1. Lay the open book on the glass and scan it. Press a little; no need to smash it.
 2. Turn the book around (half a turn) and scan again.
@@ -19,8 +31,6 @@ a grey band of glare.
 
 `-o name.pdf` makes a two-page PDF; `-o name.png` (or `.jpg`, `.tif`) makes
 `name-left` and `name-right`. See `platen --help` for the rest.
-
-## What it can't fix
 
 Print that was too far off the glass is out of focus. Platen sharpens it a bit,
 but it won't invent letters. Press harder there, or use a scanner that sees deeper.
