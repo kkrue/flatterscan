@@ -1,0 +1,180 @@
+//! What's remembered between runs: the settings, and the scans not saved yet.
+
+use anyhow::Result;
+use serde::{de::DeserializeOwned, Deserialize, Serialize};
+use std::path::{Path, PathBuf};
+
+use crate::export::Format;
+use crate::sheet::Sheet;
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    /// Typed by hand when the scanner isn't found by itself.
+    pub address: String,
+    /// The scanner used last, when there are several.
+    pub scanner: String,
+    pub size: String,
+    pub sideways: bool,
+    pub dpi: u32,
+    pub color: bool,
+    pub edges: bool,
+    pub upright: bool,
+    pub straighten: bool,
+    pub white: bool,
+    pub level: f32,
+    pub folder: PathBuf,
+    pub prefix: String,
+    pub number: u32,
+    pub format: Format,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        let folder = dirs::picture_dir().or_else(dirs::home_dir).unwrap_or_default().join("FlatterScan");
+        Settings {
+            address: String::new(),
+            scanner: String::new(),
+            size: SIZES[0].name.into(),
+            sideways: false,
+            dpi: 300,
+            color: true,
+            edges: true,
+            upright: true,
+            straighten: true,
+            white: false,
+            level: 0.4,
+            folder,
+            prefix: "scan-".into(),
+            number: 1,
+            format: Format::Jpeg,
+        }
+    }
+}
+
+pub struct Size {
+    pub name: &'static str,
+    /// Width and height in 300ths of an inch. 0 = as much as the glass has.
+    pub area: (u32, u32),
+}
+
+pub const SIZES: &[Size] = &[
+    Size { name: "Whole glass", area: (0, 0) },
+    Size { name: "Letter, 216 × 279 mm", area: (2550, 3300) },
+    Size { name: "A4, 210 × 297 mm", area: (2480, 3508) },
+    Size { name: "Half letter, 140 × 216 mm", area: (1650, 2550) },
+    Size { name: "A5, 148 × 210 mm", area: (1748, 2480) },
+    Size { name: "Photo 5 × 7, 127 × 178 mm", area: (1500, 2100) },
+    Size { name: "Photo 4 × 6, 102 × 152 mm", area: (1200, 1800) },
+    Size { name: "Photo 3.5 × 5, 89 × 127 mm", area: (1050, 1500) },
+];
+
+impl Settings {
+    /// The area to scan on a glass this big.
+    pub fn area(&self, glass: (u32, u32)) -> (u32, u32) {
+        let (w, h) = SIZES.iter().find(|s| s.name == self.size).map(|s| s.area).unwrap_or((0, 0));
+        if w == 0 {
+            return glass;
+        }
+        let (w, h) = if self.can_lie() && self.sideways { (h, w) } else { (w, h) };
+        (w.min(glass.0), h.min(glass.1))
+    }
+
+    /// Small enough to be laid on the glass either way.
+    pub fn can_lie(&self) -> bool {
+        SIZES.iter().any(|s| s.name == self.size && s.area.0 > 0 && s.area.1 <= 2550)
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Session {
+    pub sheets: Vec<Sheet>,
+    /// Saved or deleted groups that can still be brought back, and where they were.
+    pub gone: Vec<(usize, Vec<Sheet>)>,
+}
+
+pub fn dir() -> PathBuf {
+    std::env::var_os("FLATTERSCAN_DATA").map(PathBuf::from).unwrap_or_else(|| dirs::data_dir().unwrap_or_default().join("FlatterScan"))
+}
+
+/// Where scans wait until they're saved.
+pub fn waiting() -> PathBuf {
+    dir().join("scans")
+}
+
+fn load<T: DeserializeOwned + Default>(name: &str) -> T {
+    let p = dir().join(name);
+    let Ok(text) = std::fs::read_to_string(&p) else { return T::default() };
+    serde_json::from_str(&text).unwrap_or_else(|_| {
+        // Unreadable: set it aside rather than write over it.
+        let _ = std::fs::rename(&p, p.with_extension("broken"));
+        T::default()
+    })
+}
+
+fn store<T: Serialize>(name: &str, v: &T) -> Result<()> {
+    std::fs::create_dir_all(dir())?;
+    let (p, new) = (dir().join(name), dir().join(format!("{name}.new")));
+    std::fs::write(&new, serde_json::to_string_pretty(v)?)?;
+    Ok(std::fs::rename(new, p)?)
+}
+
+pub fn settings() -> Settings {
+    load("settings.json")
+}
+
+pub fn keep_settings(s: &Settings) -> Result<()> {
+    store("settings.json", s)
+}
+
+pub fn session() -> Session {
+    let mut s: Session = load("session.json");
+    let there = |x: &Sheet| waiting().join(&x.file).is_file();
+    s.sheets.retain(there);
+    s.gone.iter_mut().for_each(|(_, g)| g.retain(there));
+    s.gone.retain(|(_, g)| !g.is_empty());
+    s
+}
+
+pub fn keep_session(s: &Session) -> Result<()> {
+    store("session.json", s)
+}
+
+/// A new file for a scan. Names sort by time.
+pub fn new_file(ext: &str) -> Result<PathBuf> {
+    std::fs::create_dir_all(waiting())?;
+    let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_micros()).unwrap_or(0);
+    Ok((0..).map(|n| waiting().join(format!("{}.{ext}", t + n))).find(|p| !p.exists()).unwrap())
+}
+
+pub fn forget(file: &str) {
+    if Path::new(file).components().count() == 1 {
+        let _ = std::fs::remove_file(waiting().join(file));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn areas() {
+        let glass = (2550, 3507);
+        let mut s = Settings::default();
+        assert_eq!(s.area(glass), glass);
+        s.size = SIZES[2].name.into();
+        s.sideways = true;
+        assert_eq!((s.area(glass), s.can_lie()), ((2480, 3507), false));
+        s.size = SIZES[6].name.into();
+        assert_eq!((s.area(glass), s.can_lie()), ((1800, 1200), true));
+        s.sideways = false;
+        assert_eq!(s.area(glass), (1200, 1800));
+    }
+
+    #[test]
+    fn older_settings_still_load() {
+        let s: Settings = serde_json::from_str(r#"{"dpi":600,"unknown":1}"#).unwrap();
+        assert_eq!((s.dpi, s.color, s.number), (600, true, 1));
+    }
+}

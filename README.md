@@ -7,6 +7,25 @@ cloud, no AI service.
 - **Stitch**: scan something too big for the glass in pieces, get one picture.
 - **Book**: scan an open book, get two flat pages without the shadow at the fold,
   the lamp's glare, or the squeezed strip where the page rises off the glass.
+- **Scan**: a simple window for a network scanner, with cropping, straightening and PDF.
+
+## The scanner window
+
+`./make-app.sh` builds FlatterScan.app (Mac) and puts it in Applications.
+
+It works with flatbed scanners on your network that speak eSCL (AirScan), as most
+made in the last ten years do. No driver needed. USB-only scanners aren't supported,
+but pictures from anywhere can be dropped into the window.
+
+- Pick the size, resolution, and color or B&W, then **Scan**. Each scan shows large, with
+  a dashed box around what's kept: drag its sides, or draw a new one.
+- By itself it finds the edges, turns text upright and straightens. Each can be switched off.
+- **Whiten paper** takes out the paper's color and print showing through from the back.
+- Every scan waits in the row along the bottom. Drag to reorder. They're still there if you quit.
+- **Save** makes numbered pictures (`Trip-001.jpg`, `Trip-002.jpg`...) or one PDF of them all.
+  You choose the prefix; the number counts on, and Reset starts it at 1. Nothing is ever
+  overwritten: taken numbers are skipped.
+- **Bring Back** undoes a save's clearing of the row, or a delete.
 
 ## Photos
 
