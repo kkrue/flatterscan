@@ -49,6 +49,31 @@ pub fn address(typed: &str) -> String {
 }
 
 /// Look for scanners announcing themselves on the network (Bonjour). Blocking.
+#[cfg(not(target_os = "macos"))]
+pub fn find() -> Result<Vec<Scanner>> {
+    use mdns_sd::{ServiceDaemon, ServiceEvent};
+    let mdns = ServiceDaemon::new()?;
+    let events = mdns.browse("_uscan._tcp.local.")?;
+    let start = Instant::now();
+    let mut found: Vec<Scanner> = vec![];
+    let mut since: Option<Instant> = None;
+    // Once one answers, give any others a moment more.
+    while start.elapsed() < Duration::from_secs(5) && since.is_none_or(|s| s.elapsed() < Duration::from_millis(1200)) {
+        let Ok(ServiceEvent::ServiceResolved(i)) = events.recv_timeout(Duration::from_millis(150)) else { continue };
+        let Some(ip) = i.get_addresses_v4().into_iter().next() else { continue };
+        let rs = i.get_property_val_str("rs").map(|v| v.trim_matches('/')).filter(|v| !v.is_empty()).unwrap_or("eSCL");
+        let s = Scanner { name: i.get_property_val_str("ty").unwrap_or("Scanner").to_string(), url: format!("http://{ip}:{}/{rs}", i.get_port()) };
+        if !found.contains(&s) {
+            found.push(s);
+        }
+        since.get_or_insert_with(Instant::now);
+    }
+    let _ = mdns.shutdown();
+    Ok(found)
+}
+
+/// Look for scanners announcing themselves on the network (Bonjour). Blocking.
+#[cfg(target_os = "macos")]
 pub fn find() -> Result<Vec<Scanner>> {
     use std::io::Read;
     let mut child = std::process::Command::new("dns-sd")
@@ -84,6 +109,7 @@ pub fn find() -> Result<Vec<Scanner>> {
     Ok(found)
 }
 
+#[cfg(any(target_os = "macos", test))]
 /// Read `dns-sd -Z` output: an SRV line (where) and a TXT line (what) each.
 fn parse_zone(text: &str) -> Vec<Scanner> {
     let mut at: Vec<(String, String)> = vec![];
@@ -112,7 +138,7 @@ fn parse_zone(text: &str) -> Vec<Scanner> {
 // ---------------------------------------------------------------- talking to it
 
 fn client(url: &str) -> Result<Client> {
-    let mut b = Client::builder().connect_timeout(Duration::from_secs(8)).timeout(Duration::from_secs(120)).no_proxy();
+    let mut b = Client::builder().connect_timeout(Duration::from_secs(8)).timeout(Duration::from_secs(600)).no_proxy();
     if url.starts_with("https:") {
         // Printers sign their own certificates, so there's nothing to check them against.
         b = b.danger_accept_invalid_certs(true);
@@ -122,7 +148,8 @@ fn client(url: &str) -> Result<Client> {
 
 fn unreachable(e: reqwest::Error) -> anyhow::Error {
     if e.is_connect() || e.is_timeout() {
-        anyhow!("The scanner didn't answer. Is it on? If your Mac asked whether FlatterScan may use the local network, it needs to be allowed (System Settings > Privacy & Security > Local Network).")
+let mac = " If your Mac asked whether FlatterScan may use the local network, it needs to be allowed (System Settings > Privacy & Security > Local Network).";
+        anyhow!("The scanner didn't answer. Is it on?{}", if cfg!(target_os = "macos") { mac } else { "" })
     } else {
         anyhow!("Trouble talking to the scanner: {e}")
     }
@@ -217,7 +244,7 @@ pub async fn scan_page(url: &str, caps: &Caps, o: &Opts) -> Result<Vec<u8>> {
         let r = cl.get(&next).send().await.map_err(unreachable)?;
         match r.status() {
             s if s.is_success() => break r.bytes().await.map_err(unreachable).map(|b| b.to_vec()),
-            StatusCode::SERVICE_UNAVAILABLE if start.elapsed() < Duration::from_secs(120) => tokio::time::sleep(Duration::from_secs(1)).await,
+            StatusCode::SERVICE_UNAVAILABLE if start.elapsed() < Duration::from_secs(600) => tokio::time::sleep(Duration::from_secs(1)).await,
             s => break Err(anyhow!("The scanner stopped without sending the page ({s}).")),
         }
     };

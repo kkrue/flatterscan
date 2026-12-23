@@ -176,8 +176,7 @@ impl App {
         });
         let (mut set, ses) = (store::settings(), store::session());
         if !set.editor.exists() {
-            // PhotoCraft if it's there; Settings can name another.
-            set.editor = PathBuf::from("/Applications/PhotoCraft.app");
+            set.editor = usual_editor();
         }
         let work = Work::new(cc.egui_ctx.clone());
         work.find(set.address.clone());
@@ -952,7 +951,7 @@ impl App {
                             }
                         }
                         if self.ses.sheets.is_empty() && !self.scanning && self.adding == 0 {
-                            look::soft(ui, "Scans line up here. Pictures can be dropped in from the Finder too.");
+                            look::soft(ui, if cfg!(windows) { "Scans line up here. Pictures can be dropped in from File Explorer too." } else { "Scans line up here. Pictures can be dropped in from the Finder too." });
                         }
                     });
                 });
@@ -993,7 +992,8 @@ impl App {
             whole = ui.add_enabled(cropped, egui::Button::new("Don't Crop")).clicked();
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.add_space(4.0);
-                let tip = format!("Opens it in {}. Save it there under the same name, and it's replaced here.", self.set.editor.file_stem().unwrap_or_default().to_string_lossy());
+let app = if self.set.editor.exists() { self.set.editor.file_stem().unwrap_or_default().to_string_lossy().into_owned() } else { "the app chosen in Settings".into() };
+                let tip = format!("Opens it in {app}. Save it there under the same name, and it's replaced here.");
                 edit = ui.add_enabled(have && self.idle(), egui::Button::new("Edit")).on_hover_text(tip).clicked();
                 let on: Vec<&str> = [(self.set.white, "Whiten"), (self.set.smooth, "Descreen"), (self.set.join == Join::Flatten, "Flatten"), (self.set.join == Join::Split, "Split"), (self.set.join == Join::Stitch, "Stitch")].iter().filter(|o| o.0).map(|o| o.1).collect();
                 if ui.add(egui::Button::new("Options…").selected(self.options)).clicked() {
@@ -1214,6 +1214,17 @@ fn lens(ctx: &egui::Context, l: &mut Large, s: &Sheet, over: Option<(f64, f64)>)
     }
     p.rect_stroke(rect, 0.0, Stroke::new(3.0_f32, Color32::from_rgb(0, 98, 190)), egui::StrokeKind::Outside);
     ctx.request_repaint_after(Duration::from_millis(60));
+}
+
+/// PhotoCraft if it's there; Settings can name another.
+fn usual_editor() -> PathBuf {
+    let mut at = vec![PathBuf::from("/Applications/PhotoCraft.app")];
+    if cfg!(windows) {
+        let dir = |v: &str| std::env::var_os(v).map(PathBuf::from);
+        let places = [dir("LOCALAPPDATA").map(|d| d.join("Programs")), dir("LOCALAPPDATA"), dir("ProgramFiles")];
+        at = places.into_iter().flatten().flat_map(|d| [d.join("PhotoCraft").join("PhotoCraft.exe"), d.join("ArtCraft").join("PhotoCraft.exe")]).collect();
+    }
+    at.into_iter().find(|p| p.exists()).unwrap_or_default()
 }
 
 fn open_folder(p: &Path) {

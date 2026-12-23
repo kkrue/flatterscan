@@ -12,6 +12,7 @@ cloud, no AI service.
 ## The scanner window
 
 `./make-app.sh` builds FlatterScan.app (Mac) and puts it in Applications.
+`./make-windows.sh`, also run on a Mac, makes the Windows program and its installer in `target/windows`.
 
 It works with flatbed scanners on your network that speak eSCL (AirScan), as most
 made in the last ten years do. No driver needed. USB-only scanners aren't supported,
