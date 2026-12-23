@@ -159,9 +159,14 @@ fn pattern() -> Vec<((f32, f32), (f32, f32))> {
     (0..256).map(|_| (p(), p())).collect()
 }
 
-/// How `a` maps onto `b`, using only spots `keep_a`/`keep_b` accept.
-/// Returns the transform and how many spots agree with it.
+/// How `a` maps onto `b`, and how many spots agree. See `align_with`.
 pub fn align(a: &Spots, b: &Spots, dpi: f32, keep_a: impl Fn(Pt) -> bool, keep_b: impl Fn(Pt) -> bool) -> Option<(Rigid, usize)> {
+    align_with(a, b, dpi, keep_a, keep_b).map(|(t, p)| (t, p.len()))
+}
+
+/// How `a` maps onto `b`, using only spots `keep_a`/`keep_b` accept.
+/// Returns the transform and the matched spots that agree with it.
+pub fn align_with(a: &Spots, b: &Spots, dpi: f32, keep_a: impl Fn(Pt) -> bool, keep_b: impl Fn(Pt) -> bool) -> Option<(Rigid, Vec<(Pt, Pt)>)> {
     let ia: Vec<usize> = (0..a.pts.len()).filter(|&i| keep_a(a.pts[i])).collect();
     let ib: Vec<usize> = (0..b.pts.len()).filter(|&i| keep_b(b.pts[i])).collect();
     let dist = |x: &[u64; 4], y: &[u64; 4]| (0..4).map(|i| (x[i] ^ y[i]).count_ones()).sum::<u32>();
@@ -210,6 +215,6 @@ pub fn align(a: &Spots, b: &Spots, dpi: f32, keep_a: impl Fn(Pt) -> bool, keep_b
         }
         t = Rigid::fit(&ok);
     }
-    let n = agree(&t, tol * 0.5);
-    (n >= 20).then_some((t, n))
+    let same: Vec<_> = pairs.iter().filter(|p| t.error(p) < tol * 0.5).copied().collect();
+    (same.len() >= 20).then_some((t, same))
 }

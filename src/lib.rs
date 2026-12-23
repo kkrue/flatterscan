@@ -16,6 +16,7 @@ mod pdf;
 mod raster;
 mod spine;
 mod split;
+mod stitch;
 
 pub use book::{book_pages, is_picture, is_spread, same_spread, upright, BookOptions, BookPages};
 pub use image;
@@ -23,6 +24,7 @@ pub use matching::Rigid;
 pub use page::{cut_page, find_page, PageBox};
 pub use pdf::write_pdf;
 pub use split::{split_photos, Photo, SplitOptions};
+pub use stitch::{stitch, StitchOptions, Stitched};
 
 /// The resolution a scanner wrote into a JPEG, if it did. `head` is the start
 /// of the file; 18 bytes are enough.

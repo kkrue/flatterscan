@@ -13,7 +13,7 @@ pub fn luma(p: [f32; 3]) -> f32 {
     0.299 * p[0] + 0.587 * p[1] + 0.114 * p[2]
 }
 
-fn cubic(t: f32) -> [f32; 4] {
+pub fn cubic(t: f32) -> [f32; 4] {
     let (t2, t3) = (t * t, t * t * t);
     [
         -0.5 * t + t2 - 0.5 * t3,

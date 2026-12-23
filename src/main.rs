@@ -1,6 +1,6 @@
 //! Command line for the FlatterScan library.
 use anyhow::{bail, Context, Result};
-use flatterscan::{book_pages, split_photos, write_pdf, BookOptions, SplitOptions};
+use flatterscan::{book_pages, BookOptions, split_photos, SplitOptions, stitch, StitchOptions, write_pdf};
 use std::fs::File;
 use std::io::{BufWriter, Read};
 use std::path::{Path, PathBuf};
@@ -9,6 +9,7 @@ const HELP: &str = "flatterscan - cleans up flatbed scans
 
   flatterscan split SCAN...  [-o OUT]     a glass full of photos, one file each
   flatterscan book SCAN [SCAN2] [-o OUT]  an open book, two flat pages
+  flatterscan stitch PIECE PIECE...       overlapping pieces of something big, one picture
 
 SPLIT
 Lay photos on the glass with a small gap between them. Crooked is fine.
@@ -17,6 +18,14 @@ Lay photos on the glass with a small gap between them. Crooked is fine.
                   Default: named after each scan, beside it
   --dpi N         resolution of the scans, if the file has it wrong
   --trim N        millimetres to shave off every edge (default 0.2)
+
+STITCH
+Overlap neighbouring pieces by about a fifth. Any order, turned any way.
+
+  -o OUT          OUT.jpg, .png, .tif or .pdf. Default: FIRST-stitched.jpg
+  --turn N        quarter turns clockwise for the result (0-3), if it's sideways
+  --dpi N         resolution of the scans, if the file has it wrong
+  --no-trim       keep the bare glass around the sheet
 
 BOOK
 
@@ -47,6 +56,7 @@ fn run() -> Result<()> {
     match args.next().as_deref() {
         Some("book") => {}
         Some("split") => return split(args),
+        Some("stitch") => return stitch_cmd(args),
         // For testing: the paper found on each scan; what's kept goes beside it as .cut.png.
         Some("page") => {
             for f in args.map(PathBuf::from) {
@@ -158,6 +168,45 @@ fn save(img: &image::RgbImage, p: &Path, dpi: f32) -> Result<()> {
     }
     println!("{}", p.display());
     Ok(())
+}
+
+fn stitch_cmd(mut args: impl Iterator<Item = String>) -> Result<()> {
+    let mut opt = StitchOptions::default();
+    let (mut out, mut files): (Option<PathBuf>, Vec<PathBuf>) = (None, Vec::new());
+    while let Some(a) = args.next() {
+        let mut val = || args.next().with_context(|| format!("{a} needs a value"));
+        match a.as_str() {
+            "-o" => out = Some(val()?.into()),
+            "--dpi" => opt.dpi = Some(val()?.parse().context("--dpi takes a number")?),
+            "--turn" => opt.turns = Some(val()?.parse().context("--turn takes 0 to 3")?),
+            "--no-trim" => opt.trim = false,
+            "-h" | "--help" => {
+                print!("{HELP}");
+                return Ok(());
+            }
+            x if x.starts_with('-') => bail!("unknown option {x}; try: flatterscan --help"),
+            _ => files.push(a.into()),
+        }
+    }
+    if files.len() < 2 {
+        bail!("give two or more overlapping pieces");
+    }
+    opt.dpi = opt.dpi.or_else(|| stored_dpi(&files[0]));
+    let pieces = files.iter().map(|f| load(f)).collect::<Result<Vec<_>>>()?;
+    let s = stitch(&pieces, &opt)?;
+    for i in &s.left_out {
+        eprintln!("Note: {} matched none of the others, so it was left out.", files[*i].display());
+    }
+    s.notes.iter().for_each(|n| eprintln!("Note: {n}"));
+    let stem = files[0].file_stem().unwrap_or_default().to_string_lossy().into_owned();
+    let out = out.unwrap_or_else(|| files[0].with_file_name(format!("{stem}-stitched.jpg")));
+    eprintln!("{} x {} dots, pieces agree within {:.2} mm", s.image.width(), s.image.height(), s.error_mm);
+    if out.extension().is_some_and(|e| e.eq_ignore_ascii_case("pdf")) {
+        write_pdf(&[&s.image], s.dpi, 93, &mut BufWriter::new(File::create(&out)?))?;
+        println!("{}", out.display());
+        return Ok(());
+    }
+    save(&s.image, &out, s.dpi)
 }
 
 fn split(mut args: impl Iterator<Item = String>) -> Result<()> {

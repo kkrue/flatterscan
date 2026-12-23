@@ -4,6 +4,7 @@ Cleans up flatbed scans. Everything runs on your own computer. No account, no
 cloud, no AI service.
 
 - **Split**: cover the glass with photos, scan once, get one straightened file each.
+- **Stitch**: scan something too big for the glass in pieces, get one picture.
 - **Book**: scan an open book, get two flat pages without the shadow at the fold,
   the lamp's glare, or the squeezed strip where the page rises off the glass.
 
@@ -17,6 +18,17 @@ reading order. Give it as many scans as you like. The scans are never changed.
 - Photos keep the way up they had on the glass.
 - Photos that touch come out as one. FlatterScan says so when the shape gives it away,
   but two touching prints of the same width look like one tall print.
+
+## Maps, posters, anything bigger than the glass
+
+`flatterscan stitch piece1.jpg piece2.jpg ... -o map.jpg` joins the pieces.
+
+- Overlap neighbours by about a fifth (4 cm or more). Something must be printed there: blank
+  paper or plain sky gives nothing to match.
+- Any order, and pieces may be turned any way.
+- Use the same resolution for all of them.
+- It says if a piece matches none of the others, or if part of the sheet was never scanned.
+- The result lies the way the first piece did unless there's text to go by. `--turn 1` turns it a quarter to the right.
 
 ## Books
 
