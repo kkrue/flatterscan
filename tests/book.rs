@@ -1,7 +1,7 @@
 //! Made-up spreads with known answers, so no real book pages are needed.
 use image::imageops::{rotate180, rotate270, rotate90};
 use image::{Rgb, RgbImage};
-use flatterscan::{book_pages, is_picture, is_spread, same_spread, upright, BookOptions};
+use flatterscan::{book_pages, has_fold, is_picture, is_spread, same_spread, upright, BookOptions};
 
 const DPI: f32 = 150.0;
 const W: u32 = 1650;
@@ -177,4 +177,18 @@ fn single_pages_are_put_upright() {
     }
     let blank = RgbImage::from_pixel(400, 300, Rgb([250, 250, 250]));
     assert_eq!(upright(&blank, Some(DPI)).dimensions(), (400, 300));
+}
+
+#[test]
+fn text_edges_are_not_a_fold() {
+    // Two columns side by side on a flat sheet, as in a brochure.
+    assert!(!has_fold(&flat(false), Some(DPI)));
+    for right in [false, true] {
+        let s = scanned(&flat(right), true);
+        assert!(has_fold(&s, Some(DPI)));
+        assert!(has_fold(&rotate90(&s), Some(DPI)));
+    }
+    // One page and a strip of the facing one.
+    let part = image::imageops::crop_imm(&scanned(&flat(false), true), 0, 0, 1100, H).to_image();
+    assert!(has_fold(&part, Some(DPI)));
 }

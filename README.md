@@ -30,7 +30,7 @@ but pictures from anywhere can be dropped into the window.
   - *Descreen* takes out the dots of printed pictures. It finds how fine they are by itself and
     leaves anything without dots alone. Best on scans of 600 dpi and up.
   - *Flatten* takes the shadow and squeeze at the fold out of a book page, and drops the strip of the
-    facing page and the open lid around it. A scan of a whole spread gives two pages. If there's glare
+    facing page and the open lid around it. A scan of a whole spread gives two pages, and a flat page is left alone. If there's glare
     left, turn the book around and use Add Page: the two scans are combined.
   - *Split* makes one straightened picture of each photo on the glass.
   - *Stitch* joins pieces: Scan the first, then Add Piece for the others.

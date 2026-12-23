@@ -139,40 +139,70 @@ impl Whitener {
     }
 }
 
-/// The paper on a page scanned with the lid open: whatever is round it is
-/// dark. `None` if there's nothing dark along any side, or too little white
-/// paper to go by.
-pub fn paper_in_dark(img: &RgbImage, dpi: f32) -> Option<crate::PageBox> {
+/// The page on a scan made with the lid open: round it there's only the plain
+/// dark grey of the lid. Works for pictures as well as print. `keep` names
+/// sides to leave alone (left, top, right, bottom), such as the one at the
+/// fold. `None` if there's no such grey along any other side.
+pub fn page_without_lid(img: &RgbImage, dpi: f32, keep: [bool; 4]) -> Option<crate::PageBox> {
     let f = (dpi / 50.0).max(1.0);
-    let g = Gray::shrunk(img, f);
-    if g.w < 40 || g.h < 40 {
+    let small = image::imageops::thumbnail(img, (img.width() as f32 / f) as u32, (img.height() as f32 / f) as u32);
+    let (w, h) = (small.width() as usize, small.height() as usize);
+    if w < 40 || h < 40 {
         return None;
     }
-    let white = percentile(&mut g.px.clone(), 0.95);
-    if white < 170.0 {
-        return None;
-    }
-    let bright: Vec<bool> = g.px.iter().map(|v| *v > 0.86 * white).collect();
-    // Rows with paper in them, then columns, looking only at those rows.
-    let span = |n: usize, share: &dyn Fn(usize) -> f32| -> Option<(usize, usize)> {
-        let on: Vec<bool> = (0..n).map(|i| share(i) > 0.18).collect();
-        let (a, b) = (on.iter().position(|v| *v)?, on.iter().rposition(|v| *v)?);
-        // Mostly paper in between, or it isn't one page.
-        (on[a..=b].iter().filter(|v| **v).count() * 10 > (b - a + 1) * 7).then_some((a, b + 1))
-    };
-    let (y0, y1) = span(g.h, &|y| (0..g.w).filter(|x| bright[y * g.w + x]).count() as f32 / g.w as f32)?;
-    let (x0, x1) = span(g.w, &|x| (y0..y1).filter(|y| bright[y * g.w + x]).count() as f32 / (y1 - y0) as f32)?;
+    let px: Vec<[f32; 3]> = small.pixels().map(|p| p.0.map(f32::from)).collect();
+    let mut l: Vec<f32> = px.iter().map(|p| luma(*p)).collect();
+    let white = percentile(&mut l, 0.95);
     let mm = dpi / f / 25.4;
-    // A side moves only if there's a real strip of dark there, not a bit of print or shadow.
-    let least = (4.0 * mm) as usize;
-    let inset = 0.6 * mm as f64;
-    let side = |gap: usize, at: usize, sign: f64, end: f64| if gap > least { at as f64 + sign * inset } else { end };
-    let (w, h) = (g.w as f64, g.h as f64);
-    let (l, t) = (side(x0, x0, 1.0, 0.0), side(y0, y0, 1.0, 0.0));
-    let (r, b) = (side(g.w - x1, x1, -1.0, w), side(g.h - y1, y1, -1.0, h));
-    if (l, t, r, b) == (0.0, 0.0, w, h) || (r - l) * (b - t) < 0.2 * w * h {
+    let grey = |p: &[f32; 3]| luma(*p) < 0.75 * white && p.iter().copied().fold(0.0, f32::max) - p.iter().copied().fold(255.0, f32::min) < 16.0;
+    // `d` in from a side, `s` along it, between `a` and `b`.
+    let cut = |side: usize, a: usize, b: usize| -> usize {
+        let deep = if side % 2 == 0 { w } else { h };
+        let at = |d: usize, s: usize| match side {
+            0 => px[s * w + d],
+            1 => px[d * w + s],
+            2 => px[s * w + w - 1 - d],
+            _ => px[(h - 1 - d) * w + s],
+        };
+        let n = (b - a) as f32;
+        // Plain: next to no difference from one spot to the next along the line.
+        let lid = |d: usize| {
+            let g = (a..b).filter(|s| grey(&at(d, *s))).count() as f32 / n;
+            let rough = (a + 1..b).filter(|s| (luma(at(d, *s)) - luma(at(d, *s - 1))).abs() > 12.0).count() as f32 / n;
+            g > 0.9 && rough < 0.08
+        };
+        let (mut end, mut miss) = (0, 0.0);
+        for d in 0..deep * 2 / 3 {
+            if lid(d) {
+                (end, miss) = (d + 1, 0.0);
+            } else {
+                miss += 1.0;
+                if miss > 1.5 * mm {
+                    break;
+                }
+            }
+        }
+        if (end as f32) < 4.0 * mm {
+            return 0;
+        }
+        // The page starts at the biggest step up in the next few millimetres
+        // (the edges of the cover and of the other pages come in between).
+        let level = |d: usize| (a..b).map(|s| luma(at(d.min(deep - 1), s))).sum::<f32>() / n;
+        let from = end.saturating_sub(2);
+        let step = (from..end + (7.0 * mm) as usize).max_by(|p, q| (level(p + 1) - level(*p)).total_cmp(&(level(q + 1) - level(*q)))).unwrap_or(end);
+        (step + 1).max(end) + (0.8 * mm).ceil() as usize
+    };
+    // Top and bottom first: the sides are judged only where there's a page between them.
+    let side = |k: usize, a: usize, b: usize| if keep[k] { 0 } else { cut(k, a, b) };
+    let (t, b) = (side(1, 0, w), side(3, 0, w));
+    if t + b + 20 > h {
         return None;
     }
-    let (kx, ky) = (img.width() as f64 / w, img.height() as f64 / h);
-    Some(crate::PageBox { x: (l + r) / 2.0 * kx, y: (t + b) / 2.0 * ky, w: (r - l) * kx, h: (b - t) * ky, angle: 0.0 })
+    let (l, r) = (side(0, t, h - b), side(2, t, h - b));
+    if (l, t, r, b) == (0, 0, 0, 0) || l + r + 20 > w {
+        return None;
+    }
+    let (kx, ky) = (img.width() as f64 / w as f64, img.height() as f64 / h as f64);
+    let (x0, x1, y0, y1) = (l as f64 * kx, (w - r) as f64 * kx, t as f64 * ky, (h - b) as f64 * ky);
+    Some(crate::PageBox { x: (x0 + x1) / 2.0, y: (y0 + y1) / 2.0, w: x1 - x0, h: y1 - y0, angle: 0.0 })
 }

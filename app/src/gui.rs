@@ -826,7 +826,7 @@ impl App {
                     }
                 };
                 tick(ui, Join::Flatten, "Flatten");
-                why(ui, "A page of an open book, without the shadow and squeeze at the fold. If glare is left, turn the book around and use Add Page.");
+                why(ui, "A page of an open book, without the shadow and squeeze at the fold. Flat pages are left alone. If glare is left, turn the book around and use Add Page.");
                 tick(ui, Join::Split, "Split");
                 why(ui, "A glass full of photos: a picture of each.");
                 tick(ui, Join::Stitch, "Stitch");

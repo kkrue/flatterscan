@@ -83,9 +83,6 @@ fn made(img: RgbImage, gray: bool, dpi: u32, turn: u32, level: f32) -> Result<(S
 fn book(raws: Vec<Sheet>, imgs: &[RgbImage], gray: bool, straighten: bool, notes: &mut Vec<String>) -> Result<Group> {
     let dpi = raws[0].dpi;
     let d = dpi as f32;
-    if !raws[0].spread && flatterscan::text_turns(&imgs[0], d).is_none() {
-        bail!("not a book");
-    }
     let p = flatterscan::book_pages(imgs, &flatterscan::BookOptions { dpi: Some(d), ..Default::default() })?;
     // One page of a book usually brings a strip of the facing one along. That's not a page.
     let (l, r) = (p.left.width() as f32, p.right.width() as f32);
@@ -94,11 +91,12 @@ fn book(raws: Vec<Sheet>, imgs: &[RgbImage], gray: bool, straighten: bool, notes
         notes.extend(p.notes);
     }
     let mut sheets = vec![];
-    for (img, keep) in [(p.left, both || l > r), (p.right, both || r > l)] {
+    for (img, keep, fold) in [(p.left, both || l > r, 2), (p.right, both || r > l, 0)] {
         if !keep {
             continue;
         }
-        let mut area = flatterscan::paper_in_dark(&img, d);
+        // Never anything off the side at the fold.
+        let mut area = flatterscan::page_without_lid(&img, d, std::array::from_fn(|k| k == fold));
         if let Some(tilt) = straighten.then(|| flatterscan::text_tilt(&img, d)).flatten().filter(|t| t.to_degrees().abs() >= 0.15) {
             let (w, h) = (img.width() as f64, img.height() as f64);
             let b = area.get_or_insert(flatterscan::PageBox { x: w / 2.0, y: h / 2.0, w, h, angle: 0.0 });
@@ -118,6 +116,10 @@ fn flatten(raws: Vec<Sheet>, with: Option<Sheet>, straighten: bool) -> Made {
     for s in raws {
         let done = (|| {
             let (img, gray) = raw(&s)?;
+            if !flatterscan::has_fold(&img, Some(s.dpi as f32)) {
+                last = None;
+                bail!("nothing to flatten");
+            }
             if let Some((p, pi, _)) = last.take().filter(|(p, pi, _)| p.dpi == s.dpi && flatterscan::same_spread(pi, &img, Some(s.dpi as f32))) {
                 let imgs = [pi, img];
                 let g = book(vec![p.clone(), s.clone()], &imgs, gray, straighten, &mut m.notes)?;
@@ -130,10 +132,8 @@ fn flatten(raws: Vec<Sheet>, with: Option<Sheet>, straighten: bool) -> Made {
         })();
         match done {
             Ok(g) => m.groups.push(g),
-            Err(_) => {
-                m.left.push(s);
-                m.notes.push("No fold of a book found, so that scan is left as it is.".into());
-            }
+            // Already flat (a brochure, a loose page), or not readable: it stays as it is, no fuss.
+            Err(_) => m.left.push(s),
         }
     }
     m.notes.dedup();

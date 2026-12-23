@@ -71,14 +71,33 @@ fn white_paper() {
 
 #[test]
 fn page_with_the_lid_open() {
+    use flatterscan::page_without_lid;
     let mut p = page([250, 250, 250]);
-    assert!(flatterscan::paper_in_dark(&p, 150.0).is_none());
-    for (_, y, q) in p.enumerate_pixels_mut() {
-        if y >= 1300 {
-            *q = Rgb([120 + (y % 7) as u8, 124, 126]);
+    assert!(page_without_lid(&p, 150.0, [false; 4]).is_none());
+    let lid = |p: &mut RgbImage| {
+        for (_, y, q) in p.enumerate_pixels_mut() {
+            if y >= 1300 {
+                *q = Rgb([120 + (y % 7) as u8, 124, 126]);
+            }
+        }
+    };
+    lid(&mut p);
+    let check = |p: &RgbImage| {
+        let c = page_without_lid(p, 150.0, [false; 4]).unwrap().corners();
+        assert!(c[0].1 == 0.0 && (1280.0..1301.0).contains(&c[2].1) && c[0].0 == 0.0 && c[2].0 == 1275.0, "{c:?}");
+    };
+    check(&p);
+    assert!(page_without_lid(&p, 150.0, [false, false, false, true]).is_none());
+    // A dark, colourful picture is a page too, right to its edges.
+    let mut p = RgbImage::from_fn(1275, 1650, |x, y| {
+        let k = ((x / 23 * 7 + y / 19 * 13) % 90) as u8;
+        Rgb([40 + k, 90 + k / 2, 20 + k / 3])
+    });
+    for y in 200..500 {
+        for x in 500..900 {
+            p.put_pixel(x, y, Rgb([240, 240, 235]));
         }
     }
-    let b = flatterscan::paper_in_dark(&p, 150.0).unwrap();
-    let c = b.corners();
-    assert!(c[0].1 == 0.0 && (1285.0..1301.0).contains(&c[2].1) && c[0].0 == 0.0, "{b:?}");
+    lid(&mut p);
+    check(&p);
 }

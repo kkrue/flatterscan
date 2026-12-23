@@ -73,6 +73,51 @@ pub fn is_spread(img: &RgbImage, dpi: Option<f32>) -> bool {
     })
 }
 
+/// Is there really a fold where one seems to be? A fold is in shadow all the
+/// way down the page. The edge of a column of text or of a picture isn't:
+/// there's bare paper between the lines, and above and below.
+pub fn has_fold(img: &RgbImage, dpi: Option<f32>) -> bool {
+    let dpi = dpi.unwrap_or_else(|| guess_dpi(img));
+    let img = turned(img, quarter_turns(img, dpi).0);
+    spine::find(&img, dpi).is_some_and(|s| fold_share(&img, &s, dpi) > 0.97)
+}
+
+/// How much of the way down there's a shadow at the fold.
+fn fold_share(img: &RgbImage, spine: &Spine, dpi: f32) -> f32 {
+    let grey = image::imageops::grayscale(img);
+    let (w, h) = (grey.width() as i32, grey.height() as i32);
+    let mm = dpi / 25.4;
+    let row = mm.max(1.0) as i32;
+    let (mut dark, mut all) = (0, 0);
+    for y in (0..h - row).step_by(row as usize) {
+        let x = spine.at((y + row / 2) as f64) as i32;
+        // The typical level of a millimetre-high strip, a millimetre wide.
+        let level = |from: f32, to: f32| -> Vec<f32> {
+            let mut out = vec![];
+            let mut a = from;
+            while a < to {
+                let (x0, x1) = (x + (a * mm) as i32, x + ((a + 0.5) * mm) as i32);
+                let mut v: Vec<f32> = (y..y + row).flat_map(|y| (x0.max(0)..x1.min(w)).map(move |x| (x, y))).map(|(x, y)| grey.get_pixel(x as u32, y as u32)[0] as f32).collect();
+                if !v.is_empty() {
+                    out.push(percentile(&mut v, 0.5));
+                }
+                a += 0.5;
+            }
+            out
+        };
+        let near = level(-2.0, 2.0).into_iter().fold(f32::MAX, f32::min);
+        let side = |mut v: Vec<f32>| if v.is_empty() { 0.0 } else { percentile(&mut v, 0.7) };
+        let round = side(level(-16.0, -6.0)).max(side(level(6.0, 16.0)));
+        // Below the book there's only the open lid.
+        if round < 175.0 {
+            continue;
+        }
+        all += 1;
+        dark += (near < 0.88 * round) as i32;
+    }
+    if all * row < h / 4 { 0.0 } else { dark as f32 / all as f32 }
+}
+
 /// Do these two scans show the same spread (either way round)?
 pub fn same_spread(a: &RgbImage, b: &RgbImage, dpi: Option<f32>) -> bool {
     let dpi = dpi.unwrap_or_else(|| guess_dpi(a));
