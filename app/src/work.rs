@@ -9,7 +9,7 @@ use std::sync::mpsc::{channel, Receiver, Sender};
 use crate::export::{self, Format};
 use crate::scanner::{self, Caps, Opts, Scanner};
 use crate::sheet::{self, Auto, Sheet};
-use crate::store;
+use crate::store::{self, Join};
 
 /// Longest side of the picture kept for the bottom row, and for the large view.
 const SMALL: u32 = 480;
@@ -18,8 +18,8 @@ const LARGE: u32 = 2200;
 pub enum Msg {
     Scanners(Result<Vec<Scanner>>),
     Ready(Result<Caps>),
-    /// A finished scan, its small copy, and which file it takes the place of.
-    Scanned(Result<(Sheet, RgbImage)>, Option<String>),
+    /// A finished scan and its small copy.
+    Scanned(Result<(Sheet, RgbImage)>),
     /// Something worth knowing about the scan that just came.
     Note(String),
     Added(Result<(Sheet, RgbImage)>),
@@ -30,7 +30,7 @@ pub enum Msg {
     Edges(String, Option<flatterscan::PageBox>),
     Saved(Result<(Vec<PathBuf>, u32)>),
     Folder(PathBuf),
-    Made(Result<Made>),
+    Made(Made),
     Editor(PathBuf),
     Editing(Result<store::Edit>),
     Edited(PathBuf, Option<(std::time::SystemTime, u64)>, Result<(Sheet, RgbImage)>),
@@ -48,11 +48,18 @@ pub fn open_in(app: &Path, file: &Path) -> Result<()> {
     Ok(())
 }
 
-/// What Flatten Book, Stitch or Split Photos came up with.
-pub struct Made {
+/// What came of some scans.
+pub struct Group {
+    pub raws: Vec<Sheet>,
     pub sheets: Vec<(Sheet, RgbImage)>,
-    /// The scans it was made from.
-    pub used: Vec<String>,
+}
+
+/// What Flatten, Split or Stitch came up with.
+#[derive(Default)]
+pub struct Made {
+    pub groups: Vec<Group>,
+    /// Scans it could do nothing with: they stay as they are.
+    pub left: Vec<Sheet>,
     pub notes: Vec<String>,
 }
 
@@ -72,82 +79,110 @@ fn made(img: RgbImage, gray: bool, dpi: u32, turn: u32, level: f32) -> Result<(S
     Ok((Sheet { file: name, size, dpi, turn, area: None, white: false, level, spread: false, mirror: false, smooth: false }, small))
 }
 
-/// `with` is the second scan of the spread, if it was chosen; else it's looked for among `others`.
-fn book(s: &Sheet, with: Option<&Sheet>, others: &[Sheet]) -> Result<Made> {
-    let dpi = Some(s.dpi as f32);
-    let (a, gray) = raw(s)?;
-    let mut used = vec![s.file.clone()];
-    let mut scans = vec![a];
-    match with {
-        Some(w) => {
-            if w.dpi != s.dpi {
-                bail!("Those two were scanned at different resolutions.");
-            }
-            let b = raw(w)?.0;
-            if !flatterscan::same_spread(&scans[0], &b, dpi) {
-                bail!("Those two don't show the same pages.");
-            }
-            scans.push(b);
-            used.push(w.file.clone());
+/// Flat pages from one or two scans of the same place in a book.
+fn book(raws: Vec<Sheet>, imgs: &[RgbImage], gray: bool, straighten: bool, notes: &mut Vec<String>) -> Result<Group> {
+    let dpi = raws[0].dpi;
+    let d = dpi as f32;
+    if !raws[0].spread && flatterscan::text_turns(&imgs[0], d).is_none() {
+        bail!("not a book");
+    }
+    let p = flatterscan::book_pages(imgs, &flatterscan::BookOptions { dpi: Some(d), ..Default::default() })?;
+    // One page of a book usually brings a strip of the facing one along. That's not a page.
+    let (l, r) = (p.left.width() as f32, p.right.width() as f32);
+    let both = l.min(r) > 0.6 * l.max(r);
+    if both {
+        notes.extend(p.notes);
+    }
+    let mut sheets = vec![];
+    for (img, keep) in [(p.left, both || l > r), (p.right, both || r > l)] {
+        if !keep {
+            continue;
         }
-        None => {
-            for o in others.iter().filter(|o| o.spread && o.dpi == s.dpi) {
-                let b = raw(o)?.0;
-                if flatterscan::same_spread(&scans[0], &b, dpi) {
-                    scans.push(b);
-                    used.push(o.file.clone());
-                    break;
-                }
+        let mut area = flatterscan::paper_in_dark(&img, d);
+        if let Some(tilt) = straighten.then(|| flatterscan::text_tilt(&img, d)).flatten().filter(|t| t.to_degrees().abs() >= 0.15) {
+            let (w, h) = (img.width() as f64, img.height() as f64);
+            let b = area.get_or_insert(flatterscan::PageBox { x: w / 2.0, y: h / 2.0, w, h, angle: 0.0 });
+            b.angle = tilt;
+        }
+        let (mut s, small) = made(img, gray, dpi, 0, raws[0].level)?;
+        s.area = area;
+        sheets.push((s, small));
+    }
+    Ok(Group { raws, sheets })
+}
+
+/// `with` is the scan before these: the first may be the same pages again, with the book turned around.
+fn flatten(raws: Vec<Sheet>, with: Option<Sheet>, straighten: bool) -> Made {
+    let mut m = Made::default();
+    let mut last: Option<(Sheet, RgbImage, bool)> = with.and_then(|w| raw(&w).ok().map(|(i, g)| (w, i, g)));
+    for s in raws {
+        let done = (|| {
+            let (img, gray) = raw(&s)?;
+            if let Some((p, pi, _)) = last.take().filter(|(p, pi, _)| p.dpi == s.dpi && flatterscan::same_spread(pi, &img, Some(s.dpi as f32))) {
+                let imgs = [pi, img];
+                let g = book(vec![p.clone(), s.clone()], &imgs, gray, straighten, &mut m.notes)?;
+                m.groups.retain(|g| g.raws[0].file != p.file);
+                return Ok(g);
+            }
+            let g = book(vec![s.clone()], std::slice::from_ref(&img), gray, straighten, &mut m.notes)?;
+            last = Some((s.clone(), img, gray));
+            Ok::<_, anyhow::Error>(g)
+        })();
+        match done {
+            Ok(g) => m.groups.push(g),
+            Err(_) => {
+                m.left.push(s);
+                m.notes.push("No fold of a book found, so that scan is left as it is.".into());
             }
         }
     }
-    let p = flatterscan::book_pages(&scans, &flatterscan::BookOptions { dpi, ..Default::default() })?;
-    let sheets = vec![made(p.left, gray, s.dpi, 0, s.level)?, made(p.right, gray, s.dpi, 0, s.level)?];
-    Ok(Made { sheets, used, notes: p.notes })
+    m.notes.dedup();
+    m
 }
 
-fn stitch(pieces: &[Sheet]) -> Result<Made> {
+fn stitch(pieces: Vec<Sheet>) -> Result<Made> {
     if pieces.iter().any(|p| p.dpi != pieces[0].dpi) {
         bail!("The pieces have to be scanned at the same resolution.");
     }
     let mut gray = true;
     let mut imgs = vec![];
-    for p in pieces {
+    for p in &pieces {
         let (i, g) = raw(p)?;
         gray &= g;
         imgs.push(i);
     }
-    let out = flatterscan::stitch(&imgs, &flatterscan::StitchOptions { dpi: Some(pieces[0].dpi as f32), ..Default::default() })?;
+    let (dpi, level) = (pieces[0].dpi, pieces[0].level);
+    let out = flatterscan::stitch(&imgs, &flatterscan::StitchOptions { dpi: Some(dpi as f32), ..Default::default() })?;
     let mut notes = out.notes;
     match out.left_out.len() {
         0 => {}
-        1 => notes.insert(0, "One piece matched none of the others, so it's still in the row.".into()),
-        n => notes.insert(0, format!("{n} pieces matched none of the others, so they're still in the row.")),
+        1 => notes.insert(0, "One piece matched none of the others.".into()),
+        n => notes.insert(0, format!("{n} pieces matched none of the others.")),
     }
-    let used = pieces.iter().enumerate().filter(|(i, _)| !out.left_out.contains(i)).map(|(_, p)| p.file.clone()).collect();
-    Ok(Made { sheets: vec![made(out.image, gray, pieces[0].dpi, 0, pieces[0].level)?], used, notes })
+    let (mut raws, mut left) = (vec![], vec![]);
+    for (i, p) in pieces.into_iter().enumerate() {
+        if out.left_out.contains(&i) { left.push(p) } else { raws.push(p) }
+    }
+    Ok(Made { groups: vec![Group { raws, sheets: vec![made(out.image, gray, dpi, 0, level)?] }], left, notes })
 }
 
-fn split(scans: &[Sheet]) -> Result<Made> {
-    let mut m = Made { sheets: vec![], used: vec![], notes: vec![] };
+fn split(scans: Vec<Sheet>) -> Result<Made> {
+    let mut m = Made::default();
     for s in scans {
-        let (img, gray) = raw(s)?;
+        let (img, gray) = raw(&s)?;
         let photos = flatterscan::split_photos(&img, &flatterscan::SplitOptions { dpi: Some(s.dpi as f32), ..Default::default() });
         if photos.is_empty() {
+            m.notes.push("No photos found on that scan.".into());
+            m.left.push(s);
             continue;
         }
-        m.used.push(s.file.clone());
+        let mut sheets = vec![];
         for p in photos {
             m.notes.extend(p.note);
             // Which way up the glass was turned goes for every photo on it.
-            m.sheets.push(made(p.image, gray, s.dpi, s.turn, s.level)?);
+            sheets.push(made(p.image, gray, s.dpi, s.turn, s.level)?);
         }
-    }
-    if m.sheets.is_empty() {
-        bail!("No photos found.");
-    }
-    if m.used.len() < scans.len() {
-        m.notes.push("No photos were found on some of the scans, so they're still in the row.".into());
+        m.groups.push(Group { raws: vec![s], sheets });
     }
     m.notes.dedup();
     Ok(m)
@@ -259,7 +294,7 @@ impl Work {
         self.run(move |send| send(Msg::Ready(block(scanner::caps(&url)))));
     }
 
-    pub fn scan(&self, url: String, caps: Caps, o: Opts, auto: Auto, white: bool, level: f32, instead_of: Option<String>) {
+    pub fn scan(&self, url: String, caps: Caps, o: Opts, auto: Auto, white: bool, level: f32) {
         self.run(move |send| {
             let done = (|| {
                 let mut data = block(scanner::scan_page(&url, &caps, &o))?;
@@ -290,7 +325,7 @@ impl Work {
                 std::fs::write(&file, &data).context("couldn't keep the scan")?;
                 sheet_for(&file, i.dpi, auto, white, level)
             })();
-            send(Msg::Scanned(done, instead_of));
+            send(Msg::Scanned(done));
         });
     }
 
@@ -383,16 +418,18 @@ impl Work {
         self.run(move |send| send(Msg::Saved(export::save(&store::waiting(), &sheets, &dir, &prefix, number, f))));
     }
 
-    pub fn book(&self, s: Sheet, with: Option<Sheet>, others: Vec<Sheet>) {
-        self.run(move |send| send(Msg::Made(book(&s, with.as_ref(), &others))));
-    }
-
-    pub fn stitch(&self, pieces: Vec<Sheet>) {
-        self.run(move |send| send(Msg::Made(stitch(&pieces))));
-    }
-
-    pub fn split(&self, scans: Vec<Sheet>) {
-        self.run(move |send| send(Msg::Made(split(&scans))));
+    /// Flatten, split or stitch. If it fails, the scans stay as they are.
+    pub fn join(&self, how: Join, raws: Vec<Sheet>, with: Option<Sheet>, straighten: bool) {
+        self.run(move |send| {
+            let all = raws.clone();
+            let done = match how {
+                Join::Flatten => Ok(flatten(raws, with, straighten)),
+                Join::Split => split(raws),
+                Join::Stitch => stitch(raws),
+                Join::None => Ok(Made { left: raws, ..Default::default() }),
+            };
+            send(Msg::Made(done.unwrap_or_else(|e| Made { left: all, notes: vec![format!("{e:#}")], ..Default::default() })));
+        });
     }
 
     /// The folder picker. Must be called from the window's own thread.

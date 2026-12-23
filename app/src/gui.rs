@@ -1,10 +1,10 @@
-//! The window: settings on the left, the chosen scan in the middle with its
-//! crop box, and every scan so far in a row along the bottom.
+//! The window. Left: what to scan and how to save. Middle: the chosen scan with
+//! its crop box, and its tools beside it. Bottom: every scan so far.
 
 use eframe::egui::{self, Color32, RichText, Sense, Stroke, Vec2};
 use image::RgbImage;
-use std::collections::{HashMap, HashSet};
-use std::path::Path;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use crate::crop::CropView;
@@ -12,7 +12,7 @@ use crate::export::{self, Format};
 use crate::look;
 use crate::scanner::{Caps, Opts, Scanner};
 use crate::sheet::{turned, Auto, Sheet};
-use crate::store::{self, Gone, Session, Settings, SIZES};
+use crate::store::{self, Gone, Join, Session, Settings, Source, SIZES};
 use crate::work::{Made, Msg, Work};
 
 /// A small picture for the row, and what it was made from.
@@ -42,12 +42,6 @@ pub struct App {
     kept: Settings,
     ses: Session,
     pick: usize,
-    /// Chosen along with it, for Stitch and the like.
-    also: HashSet<String>,
-    /// Where a Shift-click counts from.
-    anchor: usize,
-    /// The long job going on, if any.
-    busy: Option<&'static str>,
     thumbs: HashMap<String, Thumb>,
     large: Option<Large>,
     crop: CropView,
@@ -59,11 +53,20 @@ pub struct App {
     caps: Option<Caps>,
     looking: bool,
     trouble: Option<String>,
+    /// When a delayed scan starts.
+    start: Option<Instant>,
     scanning: bool,
     adding: usize,
+    /// New scans that Flatten, Split or Stitch hasn't seen yet.
+    fresh: Vec<String>,
+    /// The long job going on, if any.
+    busy: Option<&'static str>,
     saving: bool,
     /// The files being saved: anything added meanwhile stays in the row.
     going: Vec<String>,
+
+    options: bool,
+    settings: bool,
     note: Option<(String, bool, Instant)>,
     /// An edited copy is being taken in.
     taking: bool,
@@ -85,6 +88,63 @@ fn count(n: usize, one: &str) -> String {
     if n == 1 { format!("1 {one}") } else { format!("{n} {one}s") }
 }
 
+/// A titled box around things that belong together.
+fn group<R>(ui: &mut egui::Ui, title: &str, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    let frame = egui::Frame::new().fill(Color32::from_rgb(28, 30, 35)).stroke(Stroke::new(1.0_f32, Color32::from_rgb(70, 76, 88))).corner_radius(6).inner_margin(10);
+    let r = frame.show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.label(RichText::new(title).size(15.0).strong());
+        ui.add_space(2.0);
+        add(ui)
+    });
+    ui.add_space(4.0);
+    r.inner
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Icon {
+    Left,
+    Right,
+    Mirror,
+    Magnifier,
+    Close,
+}
+
+/// A square button with a drawn picture on it, all in one style.
+fn icon(ui: &mut egui::Ui, what: Icon, on: bool, tip: &str) -> bool {
+    let (rect, r) = ui.allocate_exact_size(Vec2::splat(36.0), Sense::click());
+    let v = ui.style().interact_selectable(&r, on);
+    let p = ui.painter();
+    p.rect(rect.shrink(1.0), 5.0, v.weak_bg_fill, v.bg_stroke, egui::StrokeKind::Inside);
+    let c = rect.center();
+    let line = Stroke::new(2.0_f32, v.text_color());
+    let at = |x: f32, y: f32| c + Vec2::new(x, y);
+    match what {
+        Icon::Left | Icon::Right => {
+            // Three quarters of a circle with an arrowhead.
+            let m = if what == Icon::Left { -1.0 } else { 1.0 };
+            let arc: Vec<egui::Pos2> = (0..=24).map(|i| (-60.0 + i as f32 * 11.5f32).to_radians()).map(|a| at(m * -8.5 * a.cos(), -8.5 * a.sin() + 0.5)).collect();
+            let end = arc[24];
+            p.add(egui::Shape::line(arc, line));
+            p.add(egui::Shape::convex_polygon(vec![end + Vec2::new(m * 5.5, 1.0), end + Vec2::new(m * -3.5, -4.5), end + Vec2::new(m * -2.5, 5.0)], v.text_color(), Stroke::NONE));
+        }
+        Icon::Mirror => {
+            p.add(egui::Shape::closed_line(vec![at(-3.0, -8.0), at(-3.0, 8.0), at(-11.0, 8.0)], line));
+            p.add(egui::Shape::convex_polygon(vec![at(3.0, -8.0), at(3.0, 8.0), at(11.0, 8.0)], v.text_color(), line));
+            p.extend(egui::Shape::dashed_line(&[at(0.0, -12.0), at(0.0, 12.0)], Stroke::new(1.0_f32, v.text_color()), 3.0, 2.5));
+        }
+        Icon::Magnifier => {
+            p.circle_stroke(at(-2.5, -2.5), 7.0, line);
+            p.line_segment([at(2.8, 2.8), at(10.0, 10.0)], Stroke::new(3.5_f32, v.text_color()));
+        }
+        Icon::Close => {
+            p.line_segment([at(-6.0, -6.0), at(6.0, 6.0)], line);
+            p.line_segment([at(-6.0, 6.0), at(6.0, -6.0)], line);
+        }
+    }
+    r.on_hover_text(tip).clicked()
+}
+
 impl App {
     pub fn new(cc: &eframe::CreationContext) -> Self {
         look::apply(&cc.egui_ctx);
@@ -92,23 +152,25 @@ impl App {
             for (kind, font) in s.text_styles.iter_mut() {
                 font.size = match kind {
                     egui::TextStyle::Heading => 19.0,
-                    egui::TextStyle::Small => 12.0,
+                    egui::TextStyle::Small => 12.5,
                     _ => 14.5,
                 };
             }
         });
-        let (set, ses) = (store::settings(), store::session());
+        let (mut set, ses) = (store::settings(), store::session());
+        if !set.editor.exists() {
+            // PhotoCraft if it's there; Settings can name another.
+            set.editor = PathBuf::from("/Applications/PhotoCraft.app");
+        }
         let work = Work::new(cc.egui_ctx.clone());
         work.find(set.address.clone());
-        work.small(ses.sheets.iter().chain(ses.gone.iter().flat_map(|g| &g.sheets)).map(|s| s.file.clone()).collect());
+        let known = ses.sheets.iter().chain(ses.gone.iter().flat_map(|g| &g.sheets)).chain(ses.sources.iter().flat_map(|o| &o.raws));
+        work.small(known.map(|s| s.file.clone()).collect());
         App {
             work,
             kept: set.clone(),
             set,
             pick: ses.sheets.len().saturating_sub(1),
-            also: HashSet::new(),
-            anchor: ses.sheets.len().saturating_sub(1),
-            busy: None,
             ses,
             thumbs: HashMap::new(),
             large: None,
@@ -120,10 +182,15 @@ impl App {
             caps: None,
             looking: true,
             trouble: None,
+            start: None,
             scanning: false,
             adding: 0,
+            fresh: vec![],
+            busy: None,
             saving: false,
             going: vec![],
+            options: false,
+            settings: false,
             note: None,
             taking: false,
             looked: Instant::now(),
@@ -146,6 +213,13 @@ impl App {
         }
     }
 
+    /// Nothing going on that the row has to hold still for.
+    fn idle(&self) -> bool {
+        self.busy.is_none() && !self.saving && !self.scanning && self.start.is_none() && self.adding == 0
+    }
+
+    // ------------------------------------------------------------ scanning
+
     fn find(&mut self) {
         (self.looking, self.trouble, self.caps) = (true, None, None);
         self.list.clear();
@@ -157,53 +231,171 @@ impl App {
         self.work.check(self.list[self.at].url.clone());
     }
 
-    fn scan(&mut self, instead_of: Option<String>) {
-        let (Some(caps), Some(s)) = (self.caps.clone(), self.list.get(self.at)) else { return };
-        if self.scanning {
-            return;
+    /// Scan starts a new row; Add Page goes on with this one.
+    fn begin(&mut self, add: bool) {
+        if !add && !self.ses.sheets.is_empty() {
+            let all = std::mem::take(&mut self.ses.sheets);
+            self.put_aside(0, all, vec![]);
+            (self.pick, self.large) = (0, None);
+            self.keep();
         }
+        if self.set.delay > 0 {
+            self.start = Some(Instant::now() + Duration::from_secs(self.set.delay as u64));
+        } else {
+            self.scan();
+        }
+    }
+
+    fn scan(&mut self) {
+        self.start = None;
+        let (Some(caps), Some(s)) = (self.caps.clone(), self.list.get(self.at)) else { return };
         self.scanning = true;
         let o = Opts { dpi: self.set.dpi, color: self.set.color, area: self.set.area((caps.max_w, caps.max_h)) };
-        self.work.scan(s.url.clone(), caps, o, self.auto(), self.set.white, self.set.level, instead_of);
+        self.work.scan(s.url.clone(), caps, o, self.auto(), self.set.white, self.set.level);
     }
+
+    /// A new scan or picture goes at the end of the row.
+    fn arrived(&mut self, mut s: Sheet, small: RgbImage) {
+        (s.white, s.level, s.smooth) = (self.set.white, self.set.level, self.set.smooth);
+        self.thumbs.insert(s.file.clone(), Thumb { base: small, made: None });
+        self.fresh.push(s.file.clone());
+        self.ses.sheets.push(s);
+        self.pick = self.ses.sheets.len() - 1;
+        self.show_picked = true;
+        self.keep();
+    }
+
+    // ------------------------------------------------------------ flatten, split, stitch
+
+    /// The scans in the row as they came off the glass, in place of what was made of them.
+    fn undo_join(&mut self) {
+        for o in std::mem::take(&mut self.ses.sources) {
+            let Some(at) = self.ses.sheets.iter().position(|s| o.made.contains(&s.file)) else {
+                // Not in the row (saved or cleared): it may come back.
+                self.ses.sources.push(o);
+                continue;
+            };
+            self.ses.sheets.retain(|s| !o.made.contains(&s.file));
+            let at = at.min(self.ses.sheets.len());
+            self.ses.sheets.splice(at..at, o.raws);
+        }
+        self.pick = self.pick.min(self.ses.sheets.len().saturating_sub(1));
+        self.apply_looks();
+        self.keep();
+    }
+
+    /// Gives the job whatever is new. `all` = start over with the whole row.
+    fn join(&mut self, all: bool) {
+        let how = self.set.join;
+        let fresh = std::mem::take(&mut self.fresh);
+        if how == Join::None {
+            return;
+        }
+        if all {
+            self.undo_join();
+        }
+        let new: Vec<Sheet> = self.ses.sheets.iter().filter(|s| all || fresh.contains(&s.file)).cloned().collect();
+        let (mut raws, mut with) = (new, None);
+        match how {
+            Join::Stitch => {
+                // Every piece counts each time: undo, and take the whole row.
+                self.undo_join();
+                raws = self.ses.sheets.clone();
+                if raws.len() < 2 {
+                    return;
+                }
+                self.busy = Some("Stitching…");
+            }
+            Join::Flatten => {
+                // The page just before may be the same one, scanned the other way round.
+                let before = self.ses.sheets.iter().rev().find(|s| !raws.iter().any(|r| r.file == s.file)).map(|s| s.file.clone());
+                with = before.and_then(|f| self.ses.sources.iter().find(|o| o.made.contains(&f) && o.raws.len() == 1)).map(|o| o.raws[0].clone());
+                self.busy = Some("Flattening…");
+            }
+            Join::Split => self.busy = Some("Splitting…"),
+            Join::None => {}
+        }
+        if raws.is_empty() {
+            self.busy = None;
+            return;
+        }
+        self.work.join(how, raws, with, self.set.straighten);
+    }
+
+    /// Results take the place of the scans they were made from.
+    fn made(&mut self, m: Made) {
+        self.busy = None;
+        for g in m.groups {
+            let mut used: Vec<String> = g.raws.iter().map(|r| r.file.clone()).collect();
+            // A page scanned a second time: the first try at it goes too.
+            self.ses.sources.retain(|o| {
+                let again = o.raws.iter().any(|r| used.contains(&r.file));
+                if again {
+                    used.extend(o.made.iter().cloned());
+                }
+                !again
+            });
+            let at = self.ses.sheets.iter().position(|s| used.contains(&s.file)).unwrap_or(self.ses.sheets.len());
+            self.ses.sheets.retain(|s| !used.contains(&s.file));
+            let made: Vec<String> = g.sheets.iter().map(|(s, _)| s.file.clone()).collect();
+            let at = at.min(self.ses.sheets.len());
+            for (i, (s, small)) in g.sheets.into_iter().enumerate() {
+                self.thumbs.insert(s.file.clone(), Thumb { base: small, made: None });
+                self.ses.sheets.insert(at + i, s);
+            }
+            self.pick = at;
+            self.ses.sources.push(Source { raws: g.raws, made });
+        }
+        self.pick = self.pick.min(self.ses.sheets.len().saturating_sub(1));
+        self.show_picked = true;
+        self.apply_looks();
+        self.keep();
+        if !m.notes.is_empty() {
+            self.say(m.notes.join("\n"), true);
+        }
+    }
+
+    /// Whiten and Descreen go for the whole row.
+    fn apply_looks(&mut self) {
+        for s in &mut self.ses.sheets {
+            (s.white, s.level, s.smooth) = (self.set.white, self.set.level, self.set.smooth);
+        }
+    }
+
+    // ------------------------------------------------------------ the row
 
     /// Puts scans aside so they can be brought back; only the last few groups are kept.
     fn put_aside(&mut self, at: usize, sheets: Vec<Sheet>, made: Vec<String>) {
         self.ses.gone.push(Gone { at, sheets, made });
+        // Their files are cleared out the next time the app starts.
         while self.ses.gone.len() > 5 {
-            for s in self.ses.gone.remove(0).sheets {
-                store::forget(&s.file);
-                self.thumbs.remove(&s.file);
-            }
+            self.ses.gone.remove(0);
         }
     }
 
     fn bring_back(&mut self) {
         let Some(Gone { at, sheets, made }) = self.ses.gone.pop() else { return };
-        // Undoing a stitch or the like: the pieces come back, the result goes.
+        // Undoing an edit: the scan comes back, the edited version goes.
         self.ses.sheets.retain(|s| !made.contains(&s.file));
         for f in made {
             store::forget(&f);
             self.thumbs.remove(&f);
         }
         let at = at.min(self.ses.sheets.len());
-        self.also.clear();
         self.ses.sheets.splice(at..at, sheets);
-        (self.pick, self.anchor) = (at, at);
+        self.pick = at;
         self.show_picked = true;
         self.keep();
     }
 
     fn delete(&mut self, i: usize) {
-        // Everything chosen goes, not just the one shown.
-        let shown = self.ses.sheets[i].file.clone();
-        let (out, rest): (Vec<Sheet>, Vec<Sheet>) = std::mem::take(&mut self.ses.sheets).into_iter().partition(|s| s.file == shown || self.also.contains(&s.file));
-        self.ses.sheets = rest;
-        self.put_aside(i, out, vec![]);
-        self.also.clear();
+        let s = self.ses.sheets.remove(i);
+        self.put_aside(i, vec![s], vec![]);
         self.pick = self.pick.min(self.ses.sheets.len().saturating_sub(1));
         self.keep();
     }
+
+    // ------------------------------------------------------------ news from the background
 
     fn take(&mut self, m: Msg) {
         match m {
@@ -226,26 +418,10 @@ impl App {
                 self.set.dpi = c.dpis.iter().copied().min_by_key(|d| d.abs_diff(self.set.dpi)).unwrap_or(self.set.dpi);
                 self.caps = Some(c);
             }
-            Msg::Scanned(r, instead_of) => {
+            Msg::Scanned(r) => {
                 self.scanning = false;
                 match r {
-                    Ok((s, small)) => {
-                        self.thumbs.insert(s.file.clone(), Thumb { base: small, made: None });
-                        match instead_of.and_then(|f| self.ses.sheets.iter().position(|x| x.file == f)) {
-                            Some(i) => {
-                                let old = std::mem::replace(&mut self.ses.sheets[i], s);
-                                self.put_aside(i + 1, vec![old], vec![]);
-                                (self.pick, self.anchor) = (i, i);
-                            }
-                            None => {
-                                self.ses.sheets.push(s);
-                                self.pick = self.ses.sheets.len() - 1;
-                        (self.anchor, _) = (self.pick, self.also.clear());
-                            }
-                        }
-                        self.show_picked = true;
-                        self.keep();
-                    }
+                    Ok((s, small)) => self.arrived(s, small),
                     Err(e) => self.say(format!("{e:#}"), true),
                 }
             }
@@ -253,14 +429,7 @@ impl App {
             Msg::Added(r) => {
                 self.adding = self.adding.saturating_sub(1);
                 match r {
-                    Ok((s, small)) => {
-                        self.thumbs.insert(s.file.clone(), Thumb { base: small, made: None });
-                        self.ses.sheets.push(s);
-                        self.pick = self.ses.sheets.len() - 1;
-                        (self.anchor, _) = (self.pick, self.also.clear());
-                        self.show_picked = true;
-                        self.keep();
-                    }
+                    Ok((s, small)) => self.arrived(s, small),
                     Err(e) => self.say(format!("{e:#}"), true),
                 }
             }
@@ -282,7 +451,6 @@ impl App {
             }
             Msg::Editor(p) => {
                 self.set.editor = p;
-                self.edit();
             }
             Msg::Editing(r) => {
                 self.busy = None;
@@ -312,12 +480,10 @@ impl App {
                 match r {
                     Ok((files, next)) => {
                         self.set.number = next;
-                        let (all, rest) = std::mem::take(&mut self.ses.sheets).into_iter().partition(|s| self.going.contains(&s.file));
-                        let all: Vec<Sheet> = all;
+                        let (all, rest): (Vec<Sheet>, Vec<Sheet>) = std::mem::take(&mut self.ses.sheets).into_iter().partition(|s| self.going.contains(&s.file));
                         self.ses.sheets = rest;
                         let n = all.len();
                         self.put_aside(0, all, vec![]);
-                        self.also.clear();
                         (self.pick, self.large) = (0, None);
                         self.keep();
                         let name = |p: &Path| p.file_name().unwrap_or_default().to_string_lossy().into_owned();
@@ -334,41 +500,17 @@ impl App {
                 }
             }
             Msg::Folder(p) => self.set.folder = p,
-            Msg::Made(r) => {
-                self.busy = None;
-                match r {
-                    Ok(m) => self.made(m),
-                    Err(e) => self.say(format!("{e:#}"), true),
-                }
-            }
+            Msg::Made(m) => self.made(m),
         }
     }
 
-    /// Results take the place of the scans they were made from.
-    fn made(&mut self, m: Made) {
-        let at = self.ses.sheets.iter().position(|s| m.used.contains(&s.file)).unwrap_or(self.ses.sheets.len());
-        let (used, mut rest): (Vec<Sheet>, Vec<Sheet>) = std::mem::take(&mut self.ses.sheets).into_iter().partition(|s| m.used.contains(&s.file));
-        let files = m.sheets.iter().map(|(s, _)| s.file.clone()).collect();
-        let mut new = vec![];
-        for (s, small) in m.sheets {
-            self.thumbs.insert(s.file.clone(), Thumb { base: small, made: None });
-            new.push(s);
-        }
-        rest.splice(at..at, new);
-        self.ses.sheets = rest;
-        self.put_aside(at, used, files);
-        self.also.clear();
-        (self.pick, self.anchor, self.show_picked) = (at, at, true);
-        self.keep();
-        if !m.notes.is_empty() {
-            self.say(m.notes.join("\n"), true);
-        }
-    }
+    // ------------------------------------------------------------ editing elsewhere
 
-    /// Opens the shown scan in the other app, or asks which app first.
+    /// Opens the shown scan in the other app.
     fn edit(&mut self) {
         if !self.set.editor.exists() {
-            self.work.pick_app();
+            self.settings = true;
+            self.say("Choose the app to edit with first.", false);
             return;
         }
         let Some(s) = self.ses.sheets.get(self.pick).cloned() else { return };
@@ -435,93 +577,41 @@ impl App {
             for g in &mut self.ses.gone {
                 g.made.iter_mut().filter(|f| **f == old).for_each(|f| *f = new.file.clone());
             }
+            for f in self.ses.sources.iter_mut().flat_map(|o| &mut o.made).filter(|f| **f == old) {
+                *f = new.file.clone();
+            }
             store::forget(&old);
             self.thumbs.remove(&old);
         } else if let Some(at) = self.ses.sheets.iter().position(|s| s.file == from) {
             let old = std::mem::replace(&mut self.ses.sheets[at], new.clone());
+            // It counts as made from the same scans, so unticking the option still finds them.
+            for o in self.ses.sources.iter_mut().filter(|o| o.made.contains(&from)) {
+                o.made.push(new.file.clone());
+            }
             self.put_aside(at, vec![old], vec![new.file]);
         }
         self.keep();
         self.say("Your edit is in.", false);
     }
 
-    /// The chosen scans, in the row's order.
-    fn chosen(&self) -> Vec<Sheet> {
-        self.ses.sheets.iter().enumerate().filter(|(i, s)| *i == self.pick || self.also.contains(&s.file)).map(|(_, s)| s.clone()).collect()
-    }
+    // ------------------------------------------------------------ left
 
-    /// What FlatterScan is for: books, big things in pieces, a glass full of photos.
-    /// Also Scan Again and Delete, which it hands back.
-    fn tools(&mut self, ui: &mut egui::Ui) -> (bool, bool) {
-        let (mut again, mut delete) = (false, false);
-        let all = self.chosen();
-        let n = all.len();
-        let free = self.busy.is_none() && !self.saving && !self.scanning;
-        let blue = Color32::from_rgb(0, 98, 190);
-        ui.horizontal_wrapped(|ui| {
-            let mut b = egui::Button::new("Flatten Book");
-            if n <= 2 && all.iter().all(|s| s.spread) {
-                b = b.fill(blue);
-            }
-            let tip = "Two flat pages from a scan of an open book. A second scan with the book turned around takes the glare out; it's found by itself if it's in the row.";
-            if ui.add_enabled(free && (n == 1 || n == 2), b).on_hover_text(tip).on_disabled_hover_text(tip).clicked() {
-                self.busy = Some("Flattening…");
-                let others = if n == 1 { self.ses.sheets.iter().filter(|s| s.file != all[0].file).cloned().collect() } else { vec![] };
-                self.work.book(all[0].clone(), all.get(1).cloned(), others);
-            }
-            let mut b = egui::Button::new(if n > 1 { format!("Stitch {n}") } else { "Stitch".into() });
-            if n > 1 && !all.iter().any(|s| s.spread) {
-                b = b.fill(blue);
-            }
-            let tip = "Joins overlapping pieces of something too big for the glass. Click the first piece in the row below, then Shift-click the last.";
-            if ui.add_enabled(free && n > 1, b).on_hover_text(tip).on_disabled_hover_text(tip).clicked() {
-                self.busy = Some("Stitching…");
-                self.work.stitch(all.clone());
-            }
-            let label = if n > 1 { format!("Split Photos on {n}") } else { "Split Photos".into() };
-            if ui.add_enabled(free, egui::Button::new(label)).on_hover_text("A glass full of photos: one straightened picture each").clicked() {
-                self.busy = Some("Splitting…");
-                self.work.split(all);
-            }
-            ui.separator();
-            let name = self.set.editor.file_stem().map(|n| n.to_string_lossy().into_owned()).filter(|_| self.set.editor.exists());
-            let label = name.map(|n| format!("Edit in {n}")).unwrap_or_else(|| "Edit in…".into());
-            if ui.add_enabled(free, egui::Button::new(label)).on_hover_text("Opens this scan in another app. Save it there under the same name, and it's replaced here.").clicked() {
-                self.edit();
-            }
-            if self.set.editor.exists() {
-                ui.menu_button("⏷", |ui| {
-                    if ui.button("Use Another App…").clicked() {
-                        self.work.pick_app();
-                        ui.close_menu();
-                    }
-                });
-            }
-            ui.separator();
-            let idle = !self.saving && self.busy.is_none();
-            let free = self.caps.is_some() && !self.scanning && idle;
-            again = ui.add_enabled(free, egui::Button::new("Scan Again")).on_hover_text("Scan this one again, in its place").clicked();
-            delete = ui.add_enabled(idle, egui::Button::new("Delete")).clicked();
-            ui.separator();
-            if let Some(b) = self.busy {
-                ui.spinner();
-                ui.label(b);
-            } else if n > 1 {
-                ui.label(format!("{n} chosen"));
-            } else if let Some(s) = self.ses.sheets.get(self.pick) {
-                let (w, h) = s.mm();
-                ui.label(format!("{w:.0} × {h:.0} mm, {} dpi", s.dpi));
-            }
-        });
-        (again, delete)
-    }
-
-    // ------------------------------------------------------------ left: settings
-
-    fn settings(&mut self, ui: &mut egui::Ui) {
-        let wide = ui.available_width();
+    fn left(&mut self, ui: &mut egui::Ui) {
         ui.add_space(6.0);
-        ui.heading("Scan");
+        group(ui, "Scan", |ui| self.scan_group(ui));
+        group(ui, "After each scan", |ui| {
+            ui.checkbox(&mut self.set.edges, "Find the edges");
+            ui.checkbox(&mut self.set.upright, "Turn text upright");
+            ui.checkbox(&mut self.set.straighten, "Straighten");
+        });
+        group(ui, "Save", |ui| self.save_group(ui));
+        if ui.button("Settings…").clicked() {
+            self.settings = !self.settings;
+        }
+    }
+
+    fn scan_group(&mut self, ui: &mut egui::Ui) {
+        let wide = ui.available_width();
         let mut switch = None;
         if self.looking {
             ui.horizontal(|ui| {
@@ -537,7 +627,7 @@ impl App {
                 }
             });
         } else if let Some(c) = &self.caps {
-            ui.add(egui::Label::new(&c.name).truncate());
+            ui.add(egui::Label::new(RichText::new(&c.name).color(look::SOFT)).truncate());
         }
         if let Some(i) = switch {
             self.at = i;
@@ -546,19 +636,13 @@ impl App {
         }
         if let Some(t) = self.trouble.clone() {
             ui.add(egui::Label::new(RichText::new(t).color(look::ORANGE)).wrap());
-            let mut again = false;
-            ui.horizontal(|ui| {
-                again |= ui.button("Look Again").clicked();
-                let r = ui.add(egui::TextEdit::singleline(&mut self.set.address).hint_text("or its address").desired_width(ui.available_width()));
-                again |= r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-            });
-            if again {
+            if ui.button("Look Again").clicked() {
                 self.find();
             }
         }
         ui.add_space(2.0);
-        egui::Grid::new("scan").num_columns(2).min_col_width(82.0).spacing([10.0, 8.0]).show(ui, |ui| {
-            let rest = wide - 94.0;
+        egui::Grid::new("scan").num_columns(2).min_col_width(78.0).spacing([10.0, 8.0]).show(ui, |ui| {
+            let rest = wide - 90.0;
             ui.label("Size");
             egui::ComboBox::from_id_salt("size").selected_text(&self.set.size).width(rest).height(400.0).truncate().show_ui(ui, |ui| {
                 for s in SIZES {
@@ -584,28 +668,40 @@ impl App {
                 ui.radio_value(&mut self.set.color, false, "B&W").on_hover_text("Shades of gray, for text and for black and white photos");
             });
             ui.end_row();
+            ui.label("Delay");
+            ui.horizontal(|ui| {
+                ui.add(egui::DragValue::new(&mut self.set.delay).range(0..=120).speed(0.1)).on_hover_text("Time to get to the scanner. Click to type, or drag.");
+                ui.label("seconds");
+            });
+            ui.end_row();
         });
         ui.add_space(4.0);
-        let ready = self.caps.is_some() && !self.scanning && !self.saving && self.busy.is_none();
-        let label = if self.scanning { "Scanning…" } else { "Scan" };
-        if main_button(ui, ready, label, wide, 42.0) {
-            self.scan(None);
+        if let Some(t) = self.start {
+            let left = t.saturating_duration_since(Instant::now()).as_secs_f32().ceil() as u32;
+            if main_button(ui, true, &format!("Cancel ({left})"), wide, 42.0) {
+                self.start = None;
+            }
+        } else {
+            let ready = self.caps.is_some() && self.idle();
+            if main_button(ui, ready, if self.scanning { "Scanning…" } else { "Scan" }, wide, 42.0) {
+                self.begin(false);
+            }
         }
+        let (label, tip) = match self.set.join {
+            Join::Stitch => ("Add Piece", "Scans the next piece and stitches it on"),
+            _ => ("Add Page", "Scans another one into the row below. Scan starts a new row."),
+        };
+        let ready = self.caps.is_some() && self.idle() && !self.ses.sheets.is_empty();
+        if ui.add_enabled_ui(ready, |ui| ui.add_sized([wide, 30.0], egui::Button::new(label))).inner.on_hover_text(tip).on_disabled_hover_text(tip).clicked() {
+            self.begin(true);
+        }
+    }
 
-        ui.add_space(8.0);
-        ui.separator();
-        ui.label(RichText::new("After each scan").strong());
-        ui.checkbox(&mut self.set.edges, "Find the edges");
-        ui.checkbox(&mut self.set.upright, "Turn text upright");
-        ui.checkbox(&mut self.set.straighten, "Straighten");
-        ui.checkbox(&mut self.set.white, "Whiten paper").on_hover_text("Takes out the paper's color and print showing through from the back. For documents, not photos.");
-
-        ui.add_space(8.0);
-        ui.separator();
-        ui.heading("Save");
+    fn save_group(&mut self, ui: &mut egui::Ui) {
+        let wide = ui.available_width();
         let mut pick = false;
-        egui::Grid::new("save").num_columns(2).min_col_width(82.0).spacing([10.0, 8.0]).show(ui, |ui| {
-            let rest = wide - 94.0;
+        egui::Grid::new("save").num_columns(2).min_col_width(78.0).spacing([10.0, 8.0]).show(ui, |ui| {
+            let rest = wide - 90.0;
             ui.label("As");
             egui::ComboBox::from_id_salt("format").selected_text(self.set.format.label()).width(rest).show_ui(ui, |ui| {
                 for f in Format::ALL {
@@ -652,11 +748,99 @@ impl App {
             (_, n, Format::Pdf) => format!("Save PDF, {}", count(n, "page")),
             (_, n, _) => format!("Save {}", count(n, "Picture")),
         };
-        let ok = n > 0 && !self.saving && !self.scanning && self.adding == 0 && self.busy.is_none();
+        let ok = n > 0 && self.idle() && !self.taking;
         if main_button(ui, ok, &label, wide, 38.0) {
             self.saving = true;
             self.going = self.ses.sheets.iter().map(|s| s.file.clone()).collect();
             self.work.save(self.ses.sheets.clone(), self.set.folder.clone(), self.set.prefix.clone(), self.set.number, self.set.format);
+        }
+    }
+
+    // ------------------------------------------------------------ dialogs
+
+    fn options_window(&mut self, ctx: &egui::Context) {
+        if !self.options {
+            return;
+        }
+        let mut open = true;
+        let (before, look) = (self.set.join, (self.set.white, self.set.level, self.set.smooth));
+        let free = self.idle();
+        egui::Window::new("Options").open(&mut open).collapsible(false).resizable(false).default_pos(ctx.screen_rect().right_top() + Vec2::new(-400.0, 60.0)).show(ctx, |ui| {
+            ui.set_width(330.0);
+            let why = |ui: &mut egui::Ui, t: &str| {
+                ui.indent(t, |ui| ui.add(egui::Label::new(RichText::new(t).small().color(look::SOFT)).wrap()));
+                ui.add_space(4.0);
+            };
+            ui.checkbox(&mut self.set.white, "Whiten paper");
+            ui.indent("level", |ui| {
+                ui.add_enabled_ui(self.set.white, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("Gentle").small());
+                        ui.add(egui::Slider::new(&mut self.set.level, 0.0..=1.0).show_value(false));
+                        ui.label(RichText::new("Strong").small());
+                    });
+                });
+            });
+            why(ui, "Takes out the paper's color and print showing through. Not for photos.");
+            ui.checkbox(&mut self.set.smooth, "Descreen");
+            why(ui, "Takes out the dots of a printed picture.");
+            ui.separator();
+            ui.add_enabled_ui(free, |ui| {
+                let mut tick = |ui: &mut egui::Ui, how: Join, name: &str| {
+                    let mut on = self.set.join == how;
+                    if ui.checkbox(&mut on, name).changed() {
+                        self.set.join = if on { how } else { Join::None };
+                    }
+                };
+                tick(ui, Join::Flatten, "Flatten");
+                why(ui, "A page of an open book, without the shadow and squeeze at the fold. If glare is left, turn the book around and use Add Page.");
+                tick(ui, Join::Split, "Split");
+                why(ui, "A glass full of photos: a picture of each.");
+                tick(ui, Join::Stitch, "Stitch");
+                why(ui, "Something too big for the glass: Scan the first piece, then Add Piece for the others. Overlap them by about 4 cm.");
+            });
+        });
+        self.options = open && !ctx.input(|i| i.key_pressed(egui::Key::Escape));
+        if look != (self.set.white, self.set.level, self.set.smooth) {
+            self.apply_looks();
+        }
+        if before != self.set.join {
+            if self.set.join == Join::None {
+                self.undo_join();
+            } else {
+                self.join(true);
+            }
+        }
+    }
+
+    fn settings_window(&mut self, ctx: &egui::Context) {
+        if !self.settings {
+            return;
+        }
+        let mut open = true;
+        let (mut app, mut look) = (false, false);
+        egui::Window::new("Settings").open(&mut open).collapsible(false).resizable(false).default_pos(ctx.screen_rect().center() - Vec2::new(210.0, 120.0)).show(ctx, |ui| {
+            ui.set_width(420.0);
+            egui::Grid::new("settings").num_columns(2).spacing([12.0, 10.0]).show(ui, |ui| {
+                ui.label("Edit with");
+                ui.horizontal(|ui| {
+                    let name = if self.set.editor.exists() { self.set.editor.file_stem().unwrap_or_default().to_string_lossy().into_owned() } else { "Nothing chosen".into() };
+                    ui.label(RichText::new(name).strong());
+                    app = ui.button("Change…").clicked();
+                });
+                ui.end_row();
+                ui.label("Scanner address");
+                let r = ui.add(egui::TextEdit::singleline(&mut self.set.address).hint_text("found by itself").desired_width(220.0));
+                look = r.lost_focus() && self.set.address != self.kept.address;
+                ui.end_row();
+            });
+        });
+        self.settings = open && !ctx.input(|i| i.key_pressed(egui::Key::Escape));
+        if app {
+            self.work.pick_app();
+        }
+        if look {
+            self.find();
         }
     }
 
@@ -682,10 +866,7 @@ impl App {
                             middles.push(rect.center().x);
                             let p = ui.painter();
                             let on = i == self.pick;
-                            if self.also.contains(&s.file) && !on {
-                                p.rect_filled(rect, 5.0, Color32::from_rgb(0, 62, 120));
-                                p.rect_stroke(rect, 5.0, Stroke::new(2.0_f32, Color32::from_rgb(130, 196, 255)), egui::StrokeKind::Inside);
-                            } else if on {
+                            if on {
                                 p.rect_filled(rect, 5.0, Color32::from_rgb(0, 98, 190));
                             } else if r.hovered() {
                                 p.rect_filled(rect, 5.0, Color32::from_rgb(58, 63, 74));
@@ -708,32 +889,8 @@ impl App {
                                 }
                             }
                             p.text(rect.center_bottom() - Vec2::new(0.0, 9.0), egui::Align2::CENTER_CENTER, (i + 1).to_string(), egui::FontId::proportional(13.0), Color32::WHITE);
-                            if r.clicked() {
-                                let (shift, command) = ctx.input(|i| (i.modifiers.shift, i.modifiers.command));
-                                if shift {
-                                    let (a, b) = (self.anchor.min(i), self.anchor.max(i));
-                                    self.also = self.ses.sheets.iter().take(b + 1).skip(a).map(|s| s.file.clone()).collect();
-                                } else if command && i != self.pick {
-                                    // One more, or one less.
-                                    if let Some(now) = self.ses.sheets.get(self.pick) {
-                                        self.also.insert(now.file.clone());
-                                    }
-                                    if !self.also.remove(&s.file) {
-                                        self.also.insert(s.file.clone());
-                                    }
-                                } else {
-                                    self.also.clear();
-                                }
-                                if !command || self.also.contains(&s.file) {
-                                    self.pick = i;
-                                }
-                                if !shift {
-                                    self.anchor = i;
-                                }
-                            }
-                            if r.drag_started() {
-                                self.also.clear();
-                                (self.pick, self.anchor) = (i, i);
+                            if r.clicked() || r.drag_started() {
+                                self.pick = i;
                             }
                             if r.drag_started() {
                                 self.drag = Some(i);
@@ -762,14 +919,14 @@ impl App {
                             }
                         }
                         if self.ses.sheets.is_empty() && !self.scanning && self.adding == 0 {
-                            look::soft(ui, "Scans line up here. Drag them to change their order; pictures can be dropped in from the Finder too.");
+                            look::soft(ui, "Scans line up here. Pictures can be dropped in from the Finder too.");
                         }
                     });
                 });
             });
             if back {
                 let n = self.ses.gone.last().map(|g| g.sheets.len()).unwrap_or(0);
-                if ui.add_enabled(self.busy.is_none() && !self.saving, egui::Button::new(format!("Bring Back {n}")).min_size(Vec2::new(110.0, 30.0))).on_hover_text("Undoes the last save, delete, flatten, stitch or split").clicked() {
+                if ui.add_enabled(self.busy.is_none() && !self.saving, egui::Button::new(format!("Bring Back {n}")).min_size(Vec2::new(110.0, 30.0))).on_hover_text("Undoes the last save, delete, edit, or the clearing by a new scan").clicked() {
                     self.bring_back();
                 }
             }
@@ -780,7 +937,7 @@ impl App {
         if let Some((from, to)) = put {
             let s = self.ses.sheets.remove(from);
             self.ses.sheets.insert(to, s);
-            (self.pick, self.anchor) = (to, to);
+            self.pick = to;
             self.keep();
         }
     }
@@ -788,42 +945,71 @@ impl App {
     // ------------------------------------------------------------ middle: the chosen one
 
     fn middle(&mut self, ui: &mut egui::Ui) {
+        // Along the top: what can be done with it.
+        let have = self.pick < self.ses.sheets.len();
+        let (mut edges, mut whole, mut edit) = (false, false, false);
+        ui.horizontal(|ui| {
+            ui.add_space(44.0);
+            edges = ui.add_enabled(have, egui::Button::new("Find Edges")).clicked();
+            let cropped = self.ses.sheets.get(self.pick).is_some_and(|s| s.area.is_some());
+            whole = ui.add_enabled(cropped, egui::Button::new("Don't Crop")).clicked();
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.add_space(44.0);
+                let tip = format!("Opens it in {}. Save it there under the same name, and it's replaced here.", self.set.editor.file_stem().unwrap_or_default().to_string_lossy());
+                edit = ui.add_enabled(have && self.idle(), egui::Button::new("Edit")).on_hover_text(tip).clicked();
+                let on: Vec<&str> = [(self.set.white, "Whiten"), (self.set.smooth, "Descreen"), (self.set.join == Join::Flatten, "Flatten"), (self.set.join == Join::Split, "Split"), (self.set.join == Join::Stitch, "Stitch")].iter().filter(|o| o.0).map(|o| o.1).collect();
+                if ui.add(egui::Button::new("Options…").selected(self.options)).clicked() {
+                    self.options = !self.options;
+                }
+                // What's on, so nothing happens by surprise.
+                ui.label(RichText::new(on.join(", ")).small().color(look::SOFT));
+            });
+        });
+        ui.add_space(4.0);
+
+        let all = ui.available_rect_before_wrap();
+        let foot = egui::Rect::from_min_max(egui::pos2(all.min.x, all.max.y - 20.0), all.max);
+        let page = egui::Rect::from_min_max(all.min + Vec2::new(44.0, 0.0), egui::pos2(all.max.x - 44.0, foot.min.y - 2.0));
+        ui.allocate_rect(all, Sense::hover());
+        let part = |ui: &mut egui::Ui, r: egui::Rect| ui.new_child(egui::UiBuilder::new().max_rect(r).layout(egui::Layout::top_down(egui::Align::Center)));
+
+        let big = |ui: &mut egui::Ui, text: String, size: f32| {
+            ui.painter().text(page.center(), egui::Align2::CENTER_CENTER, text, egui::FontId::proportional(size), Color32::WHITE);
+        };
+        if let Some(t) = self.start {
+            // Large enough to read from the scanner.
+            let left = t.saturating_duration_since(Instant::now()).as_secs_f32().ceil();
+            big(ui, format!("{left}"), (page.height() * 0.6).min(420.0));
+            return;
+        }
         let Some(before) = self.ses.sheets.get(self.pick).cloned() else {
-            let text = if self.scanning { "Scanning…" } else { "Put something face down on the glass and click Scan." };
-            ui.centered_and_justified(|ui| ui.label(RichText::new(text).size(18.0)));
+            big(ui, if self.scanning { "Scanning…".into() } else { "Put something face down on the glass and click Scan.".into() }, 18.0);
             return;
         };
         let mut s = before.clone();
-        let mut edges = false;
-        ui.horizontal_wrapped(|ui| {
-            if ui.button("⟲").on_hover_text("Turn left").clicked() {
-                s.turn_by(270);
-            }
-            if ui.button("⟳").on_hover_text("Turn right").clicked() {
-                s.turn_by(90);
-            }
-            if ui.add(egui::Button::new("Mirror").selected(s.mirror)).on_hover_text("Flip it left to right").clicked() {
-                s.mirror = !s.mirror;
-            }
-            ui.separator();
-            if ui.add(egui::Button::new("🔍 Magnifier").selected(self.set.magnify)).on_hover_text("Shows every pixel of the scan where you point").clicked() {
-                self.set.magnify = !self.set.magnify;
-            }
-            ui.separator();
-            edges = ui.button("Find Edges").clicked();
-            if ui.add_enabled(s.area.is_some(), egui::Button::new("Don't Crop")).clicked() {
-                s.area = None;
-            }
-            ui.separator();
-            ui.checkbox(&mut s.white, "Whiten paper");
-            if s.white {
-                ui.spacing_mut().slider_width = 110.0;
-                ui.add(egui::Slider::new(&mut s.level, 0.0..=1.0).show_value(false)).on_hover_text("Further right, more of what's faint goes");
-            }
-            ui.checkbox(&mut s.smooth, "Descreen").on_hover_text("Takes out the dots of a printed picture. Best on scans of 600 dpi and up; look with the magnifier.");
-        });
-        let (again, delete) = self.tools(ui);
-        ui.add_space(2.0);
+
+        // Left: turning and looking.
+        let mut strip = part(ui, egui::Rect::from_min_max(all.min, egui::pos2(page.min.x, page.max.y)));
+        strip.set_width(36.0);
+        if icon(&mut strip, Icon::Left, false, "Turn left") {
+            s.turn_by(270);
+        }
+        if icon(&mut strip, Icon::Right, false, "Turn right") {
+            s.turn_by(90);
+        }
+        if icon(&mut strip, Icon::Mirror, s.mirror, "Mirror: flip it left to right") {
+            s.mirror = !s.mirror;
+        }
+        strip.add_space(10.0);
+        if icon(&mut strip, Icon::Magnifier, self.set.magnify, "Magnifier: every pixel of the scan where you point") {
+            self.set.magnify = !self.set.magnify;
+        }
+        // Right: away with it.
+        let mut corner = part(ui, egui::Rect::from_min_max(egui::pos2(page.max.x + 8.0, all.min.y), egui::pos2(all.max.x, all.min.y + 40.0)));
+        let delete = icon(&mut corner, Icon::Close, false, "Delete this scan") && self.idle();
+        if whole {
+            s.area = None;
+        }
 
         // Load it if it isn't the one shown.
         if self.large.as_ref().is_none_or(|l| l.file != s.file) {
@@ -837,33 +1023,45 @@ impl App {
             self.work.large(s.file.clone(), s.dpi, s.smooth);
         }
         let l = self.large.as_mut().unwrap();
-        let space = ui.available_size();
+        let down = ui.input(|i| i.pointer.any_down());
         if let Some(base) = &l.base {
             // Turning and cropping don't change this picture, unless it's whitened by what's in the box.
-            let same = l.made.as_ref().is_some_and(|(m, _)| m.white == s.white && (!s.white || (m.level == s.level && (m.area == s.area || ui.input(|i| i.pointer.any_down())))));
+            let same = l.made.as_ref().is_some_and(|(m, _)| m.white == s.white && (!s.white || (m.level == s.level && (m.area == s.area || down))));
             if !same {
                 l.made = Some((s.clone(), texture(ui.ctx(), "large", &s.behind(base))));
             }
         }
         let mut dragging = false;
+        let mut view = part(ui, page);
         match &l.made {
-            Some((_, t)) if space.x > 60.0 && space.y > 60.0 => {
-                self.crop.show(ui, space, t, s.size, (s.turn, s.mirror), s.dpi as f64, &mut s.area);
-                dragging = ui.input(|i| i.pointer.any_down());
+            Some((_, t)) if page.width() > 60.0 && page.height() > 60.0 => {
+                self.crop.show(&mut view, page.size(), t, s.size, (s.turn, s.mirror), s.dpi as f64, &mut s.area);
+                dragging = down;
             }
             _ => {
-                ui.centered_and_justified(|ui| ui.spinner());
+                view.centered_and_justified(|ui| ui.spinner());
             }
         }
 
-        if self.set.magnify {
+        // Bottom: its size, and what's going on.
+        let mut foot = part(ui, foot);
+        foot.vertical_centered(|ui| {
+            if let Some(b) = self.busy {
+                ui.horizontal(|ui| {
+                    ui.add_space((ui.available_width() - 110.0).max(0.0) / 2.0);
+                    ui.add(egui::Spinner::new().size(14.0));
+                    ui.label(RichText::new(b).small());
+                });
+            } else {
+                let (w, h) = s.mm();
+                ui.label(RichText::new(format!("{w:.0} × {h:.0} mm, {} dpi", s.dpi)).small().color(look::SOFT));
+            }
+        });
+
+        if self.set.magnify && !self.options && !self.settings {
             lens(ui.ctx(), self.large.as_mut().unwrap(), &s, self.crop.over);
         }
         if s != before {
-            if s.white != before.white || s.level != before.level {
-                // How much to fade is remembered for the next scans.
-                self.set.level = s.level;
-            }
             self.ses.sheets[self.pick] = s.clone();
         }
         if !dragging && self.dirty() {
@@ -872,9 +1070,10 @@ impl App {
         if edges {
             self.work.edges(s.file.clone(), s.dpi);
         }
-        if again {
-            self.scan(Some(s.file));
-        } else if delete {
+        if edit {
+            self.edit();
+        }
+        if delete {
             self.delete(self.pick);
         }
     }
@@ -892,21 +1091,22 @@ impl App {
     }
 
     fn keys(&mut self, ctx: &egui::Context) {
+        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) && self.start.take().is_some() {
+            return;
+        }
         if ctx.wants_keyboard_input() || self.ses.sheets.is_empty() {
             return;
         }
         let (left, right, del) = ctx.input(|i| (i.key_pressed(egui::Key::ArrowLeft), i.key_pressed(egui::Key::ArrowRight), i.key_pressed(egui::Key::Delete) || i.key_pressed(egui::Key::Backspace)));
         if left && self.pick > 0 {
             self.pick -= 1;
-            (self.anchor, _) = (self.pick, self.also.clear());
             self.show_picked = true;
         }
         if right && self.pick + 1 < self.ses.sheets.len() {
             self.pick += 1;
-            (self.anchor, _) = (self.pick, self.also.clear());
             self.show_picked = true;
         }
-        if del && !self.saving && self.busy.is_none() {
+        if del && self.idle() {
             self.delete(self.pick);
         }
     }
@@ -1012,13 +1212,25 @@ impl eframe::App for App {
             self.adding += dropped.len();
             self.work.add(dropped, self.auto(), self.set.white, self.set.level);
         }
+        if !self.fresh.is_empty() && self.idle() && !self.taking {
+            self.join(false);
+        }
+        if let Some(t) = self.start {
+            if Instant::now() >= t {
+                self.scan();
+            } else {
+                ctx.request_repaint_after(Duration::from_millis(100));
+            }
+        }
         self.watch(ctx);
         self.keys(ctx);
-        egui::SidePanel::left("settings").exact_width(310.0).resizable(false).show(ctx, |ui| {
-            egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| self.settings(ui));
+        egui::SidePanel::left("settings").exact_width(318.0).resizable(false).show(ctx, |ui| {
+            egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| self.left(ui));
         });
         egui::TopBottomPanel::bottom("row").exact_height(148.0).show(ctx, |ui| self.row(ui));
         egui::CentralPanel::default().show(ctx, |ui| self.middle(ui));
+        self.options_window(ctx);
+        self.settings_window(ctx);
         self.message(ctx);
         if self.set != self.kept && !ctx.input(|i| i.pointer.any_down()) {
             self.kept = self.set.clone();

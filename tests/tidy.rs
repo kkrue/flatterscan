@@ -68,3 +68,17 @@ fn white_paper() {
     // Gently, the show-through stays visible.
     assert!(whiten(&p, 150.0, 0.0).get_pixel(400, 1580).0[1] < 250);
 }
+
+#[test]
+fn page_with_the_lid_open() {
+    let mut p = page([250, 250, 250]);
+    assert!(flatterscan::paper_in_dark(&p, 150.0).is_none());
+    for (_, y, q) in p.enumerate_pixels_mut() {
+        if y >= 1300 {
+            *q = Rgb([120 + (y % 7) as u8, 124, 126]);
+        }
+    }
+    let b = flatterscan::paper_in_dark(&p, 150.0).unwrap();
+    let c = b.corners();
+    assert!(c[0].1 == 0.0 && (1285.0..1301.0).contains(&c[2].1) && c[0].0 == 0.0, "{b:?}");
+}

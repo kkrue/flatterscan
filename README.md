@@ -19,24 +19,27 @@ but pictures from anywhere can be dropped into the window.
 
 - Pick the size, resolution, and color or B&W, then **Scan**. Each scan shows large, with
   a dashed box around what's kept: drag its sides, or draw a new one.
+- **Delay** gives you time to get to the scanner and hold a book down.
+- **Scan** starts over with an empty row. **Add Page** scans another one into it, for a PDF of several pages.
 - By itself it finds the edges, turns text upright and straightens. Each can be switched off.
-- **Flatten Book** makes two flat pages from a scan of an open book. If the second scan, with
-  the book turned around, is in the row too, it's found and used by itself.
-- **Stitch** joins overlapping pieces: click the first in the row, Shift-click the last, then Stitch.
-- **Split Photos** makes one straightened picture of each photo on the glass.
-- These work from the scans as they came off the glass, whatever crop or turn is set.
-- **Magnifier** shows every pixel of the scan beside the pointer, with the crop box's edge.
-- **Mirror** flips a scan left to right.
-- **Edit in...** opens the scan in another app, as a PNG with everything done to it so far. Save it
-  there under the same name and it's replaced here too.
-- **Descreen** takes out the dots of printed pictures. It finds how fine they are by itself and
-  leaves anything without dots alone. Best on scans of 600 dpi and up.
-- **Whiten paper** takes out the paper's color and print showing through from the back.
+- Beside the scan: turn, mirror, and a magnifier that shows every pixel where you point.
+- **Edit** opens the scan in the app named in Settings, as a PNG with everything done to it so far.
+  Save it there under the same name and it's replaced here too.
+- **Options**, which go for every scan until you untick them:
+  - *Whiten paper* takes out the paper's color and print showing through from the back.
+  - *Descreen* takes out the dots of printed pictures. It finds how fine they are by itself and
+    leaves anything without dots alone. Best on scans of 600 dpi and up.
+  - *Flatten* takes the shadow and squeeze at the fold out of a book page, and drops the strip of the
+    facing page and the open lid around it. A scan of a whole spread gives two pages. If there's glare
+    left, turn the book around and use Add Page: the two scans are combined.
+  - *Split* makes one straightened picture of each photo on the glass.
+  - *Stitch* joins pieces: Scan the first, then Add Piece for the others.
+  - Unticking Flatten, Split or Stitch gives back the plain scans.
 - Every scan waits in the row along the bottom. Drag to reorder. They're still there if you quit.
 - **Save** makes numbered pictures (`Trip-001.jpg`, `Trip-002.jpg`...) or one PDF of them all.
   You choose the prefix; the number counts on, and Reset starts it at 1. Nothing is ever
   overwritten: taken numbers are skipped.
-- **Bring Back** undoes the last save's clearing of the row, delete, flatten, stitch, split or edit.
+- **Bring Back** undoes the last delete or edit, or the clearing of the row by a save or a new scan.
 
 ## Photos
 

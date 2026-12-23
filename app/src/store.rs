@@ -28,6 +28,11 @@ pub struct Settings {
     pub number: u32,
     pub format: Format,
     pub magnify: bool,
+    pub smooth: bool,
+    pub join: Join,
+    /// Seconds between the click and the scan. Starts at 0 every time.
+    #[serde(skip)]
+    pub delay: u32,
     /// The app Edit opens scans in.
     pub editor: PathBuf,
 }
@@ -52,9 +57,22 @@ impl Default for Settings {
             number: 1,
             format: Format::Jpeg,
             magnify: false,
+            smooth: false,
+            join: Join::None,
+            delay: 0,
             editor: PathBuf::new(),
         }
     }
+}
+
+/// What's made of the scans, if anything. One at a time.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub enum Join {
+    #[default]
+    None,
+    Flatten,
+    Split,
+    Stitch,
 }
 
 pub struct Size {
@@ -97,8 +115,17 @@ pub struct Session {
     pub sheets: Vec<Sheet>,
     /// Saved or deleted groups that can still be brought back, and where they were.
     pub gone: Vec<Gone>,
+    /// What was made from what, so it can be taken back or added to.
+    pub sources: Vec<Source>,
     /// Scans opened in another app.
     pub edits: Vec<Edit>,
+}
+
+/// Scans that were flattened, split or stitched, and what came of it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Source {
+    pub raws: Vec<Sheet>,
+    pub made: Vec<String>,
 }
 
 /// A copy of a scan handed to another app. When it's saved over, the scan in
@@ -191,12 +218,26 @@ pub fn keep_settings(s: &Settings) -> Result<()> {
 }
 
 pub fn session() -> Session {
+    let known = dir().join("session.json").is_file();
     let mut s: Session = load("session.json");
+    let readable = dir().join("session.json").is_file();
     let there = |x: &Sheet| waiting().join(&x.file).is_file();
     s.sheets.retain(there);
     s.gone.iter_mut().for_each(|g| g.sheets.retain(there));
     s.gone.retain(|g| !g.sheets.is_empty());
     tidy_edits(&mut s);
+    let live: std::collections::HashSet<String> = s.sheets.iter().chain(s.gone.iter().flat_map(|g| &g.sheets)).map(|x| x.file.clone()).collect();
+    s.sources.retain(|o| o.raws.iter().all(there) && o.made.iter().any(|f| live.contains(f)));
+    // Clear out scans nothing refers to any more. Not if the list itself is missing or
+    // couldn't be read: then those files may be all there is.
+    if known && readable {
+        let used: std::collections::HashSet<&String> = live.iter().chain(s.sources.iter().flat_map(|o| o.raws.iter().map(|x| &x.file))).collect();
+        for f in std::fs::read_dir(waiting()).into_iter().flatten().flatten() {
+            if !used.contains(&f.file_name().to_string_lossy().into_owned()) {
+                let _ = std::fs::remove_file(f.path());
+            }
+        }
+    }
     s
 }
 

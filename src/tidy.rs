@@ -138,3 +138,41 @@ impl Whitener {
         out
     }
 }
+
+/// The paper on a page scanned with the lid open: whatever is round it is
+/// dark. `None` if there's nothing dark along any side, or too little white
+/// paper to go by.
+pub fn paper_in_dark(img: &RgbImage, dpi: f32) -> Option<crate::PageBox> {
+    let f = (dpi / 50.0).max(1.0);
+    let g = Gray::shrunk(img, f);
+    if g.w < 40 || g.h < 40 {
+        return None;
+    }
+    let white = percentile(&mut g.px.clone(), 0.95);
+    if white < 170.0 {
+        return None;
+    }
+    let bright: Vec<bool> = g.px.iter().map(|v| *v > 0.86 * white).collect();
+    // Rows with paper in them, then columns, looking only at those rows.
+    let span = |n: usize, share: &dyn Fn(usize) -> f32| -> Option<(usize, usize)> {
+        let on: Vec<bool> = (0..n).map(|i| share(i) > 0.18).collect();
+        let (a, b) = (on.iter().position(|v| *v)?, on.iter().rposition(|v| *v)?);
+        // Mostly paper in between, or it isn't one page.
+        (on[a..=b].iter().filter(|v| **v).count() * 10 > (b - a + 1) * 7).then_some((a, b + 1))
+    };
+    let (y0, y1) = span(g.h, &|y| (0..g.w).filter(|x| bright[y * g.w + x]).count() as f32 / g.w as f32)?;
+    let (x0, x1) = span(g.w, &|x| (y0..y1).filter(|y| bright[y * g.w + x]).count() as f32 / (y1 - y0) as f32)?;
+    let mm = dpi / f / 25.4;
+    // A side moves only if there's a real strip of dark there, not a bit of print or shadow.
+    let least = (4.0 * mm) as usize;
+    let inset = 0.6 * mm as f64;
+    let side = |gap: usize, at: usize, sign: f64, end: f64| if gap > least { at as f64 + sign * inset } else { end };
+    let (w, h) = (g.w as f64, g.h as f64);
+    let (l, t) = (side(x0, x0, 1.0, 0.0), side(y0, y0, 1.0, 0.0));
+    let (r, b) = (side(g.w - x1, x1, -1.0, w), side(g.h - y1, y1, -1.0, h));
+    if (l, t, r, b) == (0.0, 0.0, w, h) || (r - l) * (b - t) < 0.2 * w * h {
+        return None;
+    }
+    let (kx, ky) = (img.width() as f64 / w, img.height() as f64 / h);
+    Some(crate::PageBox { x: (l + r) / 2.0 * kx, y: (t + b) / 2.0 * ky, w: (r - l) * kx, h: (b - t) * ky, angle: 0.0 })
+}

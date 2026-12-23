@@ -28,7 +28,7 @@ pub use pdf::write_pdf;
 pub use split::{split_photos, Photo, SplitOptions};
 pub use stitch::{stitch, StitchOptions, Stitched};
 pub use screen::{descreen, screen_ruling};
-pub use tidy::{text_tilt, text_turns, whiten, Whitener};
+pub use tidy::{paper_in_dark, text_tilt, text_turns, whiten, Whitener};
 
 /// The resolution a scanner wrote into a JPEG, if it did. `head` is the start
 /// of the file; 18 bytes are enough.
