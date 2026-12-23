@@ -8,6 +8,7 @@ Agreed order (Dec 22, 2026). Each step waits for a go-ahead.
 - [ ] Stitch: nudge a piece by hand; crop by hand
 - [x] Scanner window (app/, Dec 22, 2026): size, resolution, color/B&W, preview with crop box, row of scans, upright, straighten, whiten paper, numbered names, JPEG/PNG/one PDF
 - [ ] Scanner window: try it on the real scanner, photo sizes and 600 dpi especially
+- [ ] Scanner window: 1200 x 1200 dpi on the Brother (Kurt, Dec 22, 2026; not yet, waits for his go). Over eSCL it only offers 100 to 600, so this needs Brother's own protocol on TCP 54921 (notes in DocBox's CLAUDE.md)
 - [ ] GitHub, once the window has been used a while. Waits for a clear yes
 - [x] Plug into Recipe Box (Dec 22, 2026; needs FlatterScan on GitHub before Recipe Box's next release)
 - [ ] Plug into DocBox
