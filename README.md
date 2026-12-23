@@ -25,12 +25,18 @@ but pictures from anywhere can be dropped into the window.
 - **Stitch** joins overlapping pieces: click the first in the row, Shift-click the last, then Stitch.
 - **Split Photos** makes one straightened picture of each photo on the glass.
 - These work from the scans as they came off the glass, whatever crop or turn is set.
+- **Magnifier** shows every pixel of the scan beside the pointer, with the crop box's edge.
+- **Mirror** flips a scan left to right.
+- **Edit in...** opens the scan in another app, as a PNG with everything done to it so far. Save it
+  there under the same name and it's replaced here too.
+- **Descreen** takes out the dots of printed pictures. It finds how fine they are by itself and
+  leaves anything without dots alone. Best on scans of 600 dpi and up.
 - **Whiten paper** takes out the paper's color and print showing through from the back.
 - Every scan waits in the row along the bottom. Drag to reorder. They're still there if you quit.
 - **Save** makes numbered pictures (`Trip-001.jpg`, `Trip-002.jpg`...) or one PDF of them all.
   You choose the prefix; the number counts on, and Reset starts it at 1. Nothing is ever
   overwritten: taken numbers are skipped.
-- **Bring Back** undoes the last save's clearing of the row, delete, flatten, stitch or split.
+- **Bring Back** undoes the last save's clearing of the row, delete, flatten, stitch, split or edit.
 
 ## Photos
 

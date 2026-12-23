@@ -65,55 +65,76 @@ pub fn text_tilt(img: &RgbImage, dpi: f32) -> Option<f64> {
 /// `strength` runs from 0 (only the paper itself) to 1 (faint pencil goes too).
 /// Meant for documents, not photos.
 pub fn whiten(img: &RgbImage, dpi: f32, strength: f32) -> RgbImage {
-    let (w, h) = (img.width() as usize, img.height() as usize);
-    let tile = ((dpi * 0.4) as usize).clamp(8, w.max(h).max(8));
-    let (tw, th) = (w.div_ceil(tile), h.div_ceil(tile));
-    // The paper's colour, tile by tile: the brighter part of what's there.
-    let mut tiles: Vec<[f32; 3]> = (0..tw * th)
-        .into_par_iter()
-        .map(|t| {
-            let (x0, y0) = (t % tw * tile, t / tw * tile);
-            let step = (tile / 24).max(1);
-            let mut ch = [vec![], vec![], vec![]];
-            for y in (y0..(y0 + tile).min(h)).step_by(step) {
-                for x in (x0..(x0 + tile).min(w)).step_by(step) {
-                    let p = img.get_pixel(x as u32, y as u32).0;
-                    (0..3).for_each(|c| ch[c].push(p[c] as f32));
+    Whitener::new(img, dpi, strength).apply(img, 0, 0)
+}
+
+/// The paper's colour, measured once, to whiten any part of the scan with.
+pub struct Whitener {
+    tiles: Vec<[f32; 3]>,
+    tw: usize,
+    th: usize,
+    tile: usize,
+    white: f32,
+}
+
+impl Whitener {
+    pub fn new(img: &RgbImage, dpi: f32, strength: f32) -> Whitener {
+        let (w, h) = (img.width() as usize, img.height() as usize);
+        let tile = ((dpi * 0.4) as usize).clamp(8, w.max(h).max(8));
+        let (tw, th) = (w.div_ceil(tile), h.div_ceil(tile));
+        // The paper's colour, tile by tile: the brighter part of what's there.
+        let mut tiles: Vec<[f32; 3]> = (0..tw * th)
+            .into_par_iter()
+            .map(|t| {
+                let (x0, y0) = (t % tw * tile, t / tw * tile);
+                let step = (tile / 24).max(1);
+                let mut ch = [vec![], vec![], vec![]];
+                for y in (y0..(y0 + tile).min(h)).step_by(step) {
+                    for x in (x0..(x0 + tile).min(w)).step_by(step) {
+                        let p = img.get_pixel(x as u32, y as u32).0;
+                        (0..3).for_each(|c| ch[c].push(p[c] as f32));
+                    }
+                }
+                ch.map(|mut v| percentile(&mut v, 0.8))
+            })
+            .collect();
+        // A tile much darker than the page's usual paper is a picture, not paper.
+        let mut l: Vec<f32> = tiles.iter().map(|t| luma(*t)).collect();
+        let usual = percentile(&mut l, 0.7);
+        let paper: Vec<[f32; 3]> = tiles.iter().copied().filter(|t| (luma(*t) - usual).abs() < 6.0).collect();
+        let n = paper.len().max(1) as f32;
+        let typical: [f32; 3] = std::array::from_fn(|c| paper.iter().map(|p| p[c]).sum::<f32>() / n);
+        let odd = |t: &[f32; 3]| {
+            let k = luma(*t) / luma(typical).max(1.0);
+            k < 0.82 || (0..3).any(|c| (t[c] / k.max(0.01) - typical[c]).abs() > 22.0)
+        };
+        tiles.iter_mut().for_each(|t| if odd(t) { *t = typical });
+        Whitener { tiles, tw, th, tile, white: 0.97 - 0.32 * strength.clamp(0.0, 1.0) }
+    }
+
+    /// `part` starts at `x`, `y` in the picture that was measured.
+    pub fn apply(&self, part: &RgbImage, x: i64, y: i64) -> RgbImage {
+        let (w, h) = part.dimensions();
+        let (tw, th, tile) = (self.tw, self.th, self.tile as f32);
+        let black = 0.06;
+        let mut out = RgbImage::new(w, h);
+        out.par_chunks_mut((w as usize * 3).max(1)).enumerate().for_each(|(py, row)| {
+            let fy = ((py as i64 + y) as f32 / tile - 0.5).clamp(0.0, (th - 1) as f32);
+            let (y0, ty) = (fy as usize, fy.fract());
+            let y1 = (y0 + 1).min(th - 1);
+            for px in 0..w as usize {
+                let fx = ((px as i64 + x) as f32 / tile - 0.5).clamp(0.0, (tw - 1) as f32);
+                let (x0, tx) = (fx as usize, fx.fract());
+                let x1 = (x0 + 1).min(tw - 1);
+                let p = part.get_pixel(px as u32, py as u32).0;
+                for c in 0..3 {
+                    let a = self.tiles[y0 * tw + x0][c] * (1.0 - tx) + self.tiles[y0 * tw + x1][c] * tx;
+                    let b = self.tiles[y1 * tw + x0][c] * (1.0 - tx) + self.tiles[y1 * tw + x1][c] * tx;
+                    let v = p[c] as f32 / (a * (1.0 - ty) + b * ty).max(1.0);
+                    row[px * 3 + c] = ((v - black) / (self.white - black) * 255.0).round().clamp(0.0, 255.0) as u8;
                 }
             }
-            ch.map(|mut v| percentile(&mut v, 0.8))
-        })
-        .collect();
-    // A tile much darker than the page's usual paper is a picture, not paper.
-    let mut l: Vec<f32> = tiles.iter().map(|t| luma(*t)).collect();
-    let usual = percentile(&mut l, 0.7);
-    let paper: Vec<[f32; 3]> = tiles.iter().copied().filter(|t| (luma(*t) - usual).abs() < 6.0).collect();
-    let n = paper.len().max(1) as f32;
-    let typical: [f32; 3] = std::array::from_fn(|c| paper.iter().map(|p| p[c]).sum::<f32>() / n);
-    let odd = |t: &[f32; 3]| {
-        let k = luma(*t) / luma(typical).max(1.0);
-        k < 0.82 || (0..3).any(|c| (t[c] / k.max(0.01) - typical[c]).abs() > 22.0)
-    };
-    tiles.iter_mut().for_each(|t| if odd(t) { *t = typical });
-    let white = 0.97 - 0.32 * strength.clamp(0.0, 1.0);
-    let black = 0.06;
-    let mut out = RgbImage::new(w as u32, h as u32);
-    out.par_chunks_mut(w * 3).enumerate().for_each(|(y, row)| {
-        let fy = (y as f32 / tile as f32 - 0.5).clamp(0.0, (th - 1) as f32);
-        let (y0, ty) = (fy as usize, fy.fract());
-        let y1 = (y0 + 1).min(th - 1);
-        for x in 0..w {
-            let fx = (x as f32 / tile as f32 - 0.5).clamp(0.0, (tw - 1) as f32);
-            let (x0, tx) = (fx as usize, fx.fract());
-            let x1 = (x0 + 1).min(tw - 1);
-            let p = img.get_pixel(x as u32, y as u32).0;
-            for c in 0..3 {
-                let a = tiles[y0 * tw + x0][c] * (1.0 - tx) + tiles[y0 * tw + x1][c] * tx;
-                let b = tiles[y1 * tw + x0][c] * (1.0 - tx) + tiles[y1 * tw + x1][c] * tx;
-                let v = p[c] as f32 / (a * (1.0 - ty) + b * ty).max(1.0);
-                row[x * 3 + c] = ((v - black) / (white - black) * 255.0).round().clamp(0.0, 255.0) as u8;
-            }
-        }
-    });
-    out
+        });
+        out
+    }
 }

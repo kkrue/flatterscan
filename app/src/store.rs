@@ -27,6 +27,9 @@ pub struct Settings {
     pub prefix: String,
     pub number: u32,
     pub format: Format,
+    pub magnify: bool,
+    /// The app Edit opens scans in.
+    pub editor: PathBuf,
 }
 
 impl Default for Settings {
@@ -48,6 +51,8 @@ impl Default for Settings {
             prefix: "scan-".into(),
             number: 1,
             format: Format::Jpeg,
+            magnify: false,
+            editor: PathBuf::new(),
         }
     }
 }
@@ -92,6 +97,37 @@ pub struct Session {
     pub sheets: Vec<Sheet>,
     /// Saved or deleted groups that can still be brought back, and where they were.
     pub gone: Vec<Gone>,
+    /// Scans opened in another app.
+    pub edits: Vec<Edit>,
+}
+
+/// A copy of a scan handed to another app. When it's saved over, the scan in
+/// the row is replaced by it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Edit {
+    /// The scan as it was handed over.
+    pub from: Sheet,
+    /// The file in the row that holds the last edited version.
+    pub now: Option<String>,
+    pub copy: PathBuf,
+    /// When the copy was last taken in, and its size.
+    pub seen: Option<(std::time::SystemTime, u64)>,
+}
+
+/// When a file was last written, and its size.
+pub fn stamp(p: &Path) -> Option<(std::time::SystemTime, u64)> {
+    let m = std::fs::metadata(p).ok()?;
+    Some((m.modified().ok()?, m.len()))
+}
+
+/// Forgets the copies whose scans are gone for good.
+pub fn tidy_edits(s: &mut Session) {
+    let known: std::collections::HashSet<&String> = s.sheets.iter().chain(s.gone.iter().flat_map(|g| &g.sheets)).map(|x| &x.file).collect();
+    let (keep, out): (Vec<Edit>, Vec<Edit>) = s.edits.iter().cloned().partition(|e| e.copy.is_file() && (known.contains(&e.from.file) || e.now.as_ref().is_some_and(|n| known.contains(n))));
+    for e in out {
+        let _ = std::fs::remove_file(&e.copy);
+    }
+    s.edits = keep;
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -160,6 +196,7 @@ pub fn session() -> Session {
     s.sheets.retain(there);
     s.gone.iter_mut().for_each(|g| g.sheets.retain(there));
     s.gone.retain(|g| !g.sheets.is_empty());
+    tidy_edits(&mut s);
     s
 }
 

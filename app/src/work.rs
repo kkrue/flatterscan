@@ -24,12 +24,28 @@ pub enum Msg {
     Note(String),
     Added(Result<(Sheet, RgbImage)>),
     Small(String, RgbImage),
-    Large(String, Result<RgbImage>),
+    /// The scan (without its dots, if that's asked for): a large copy, and the whole of it. Then whether there were dots.
+    Large(String, bool, Result<(RgbImage, RgbImage, bool)>),
     /// Find Edges: what was found.
     Edges(String, Option<flatterscan::PageBox>),
     Saved(Result<(Vec<PathBuf>, u32)>),
     Folder(PathBuf),
     Made(Result<Made>),
+    Editor(PathBuf),
+    Editing(Result<store::Edit>),
+    Edited(PathBuf, Option<(std::time::SystemTime, u64)>, Result<(Sheet, RgbImage)>),
+}
+
+pub fn open_in(app: &Path, file: &Path) -> Result<()> {
+    if cfg!(target_os = "macos") {
+        let out = std::process::Command::new("open").arg("-a").arg(app).arg(file).output()?;
+        if !out.status.success() {
+            bail!("Couldn't open that in {}.", app.file_stem().unwrap_or_default().to_string_lossy());
+        }
+    } else {
+        std::process::Command::new(app).arg(file).spawn().with_context(|| format!("couldn't start {}", app.display()))?;
+    }
+    Ok(())
 }
 
 /// What Flatten Book, Stitch or Split Photos came up with.
@@ -53,7 +69,7 @@ fn made(img: RgbImage, gray: bool, dpi: u32, turn: u32, level: f32) -> Result<(S
     let file = store::new_file("png")?;
     std::fs::write(&file, export::png(&export::like(img, gray), dpi)?).context("couldn't keep the result")?;
     let name = file.file_name().unwrap_or_default().to_string_lossy().into_owned();
-    Ok((Sheet { file: name, size, dpi, turn, area: None, white: false, level, spread: false }, small))
+    Ok((Sheet { file: name, size, dpi, turn, area: None, white: false, level, spread: false, mirror: false, smooth: false }, small))
 }
 
 /// `with` is the second scan of the spread, if it was chosen; else it's looked for among `others`.
@@ -173,7 +189,7 @@ fn sheet_for(file: &Path, dpi: u32, auto: Auto, white: bool, level: f32) -> Resu
     let (area, turn) = sheet::look_at(&img, dpi, auto);
     let name = file.file_name().unwrap_or_default().to_string_lossy().into_owned();
     let spread = flatterscan::is_spread(&img, Some(dpi as f32));
-    Ok((Sheet { file: name, size: img.dimensions(), dpi, turn, area, white, level, spread }, shrunk(&img, SMALL)))
+    Ok((Sheet { file: name, size: img.dimensions(), dpi, turn, area, white, level, spread, mirror: false, smooth: false }, shrunk(&img, SMALL)))
 }
 
 /// A picture from elsewhere, copied into the waiting folder.
@@ -293,10 +309,66 @@ impl Work {
         });
     }
 
-    pub fn large(&self, file: String) {
+    pub fn large(&self, file: String, dpi: u32, smooth: bool) {
         self.run(move |send| {
-            let img = sheet::open(&store::waiting().join(&file)).map(|i| shrunk(&i.into_rgb8(), LARGE));
-            send(Msg::Large(file, img));
+            let img = sheet::open(&store::waiting().join(&file)).map(|i| {
+                let mut full = i.into_rgb8();
+                let clean = if smooth { flatterscan::descreen(&full, dpi as f32) } else { None };
+                let dots = clean.is_some();
+                full = clean.unwrap_or(full);
+                (shrunk(&full, LARGE), full, dots)
+            });
+            send(Msg::Large(file, smooth, img));
+        });
+    }
+
+    /// Hands a copy of the scan, as it would be saved, to another app.
+    pub fn edit(&self, s: Sheet, copy: PathBuf, app: PathBuf) {
+        self.run(move |send| {
+            let done = (|| {
+                if let Some(d) = copy.parent() {
+                    std::fs::create_dir_all(d)?;
+                }
+                std::fs::write(&copy, export::picture(&store::waiting().join(&s.file), &s, Format::Png)?).context("couldn't make a copy to edit")?;
+                open_in(&app, &copy)?;
+                Ok(store::Edit { seen: store::stamp(&copy), from: s, now: None, copy })
+            })();
+            send(Msg::Editing(done));
+        });
+    }
+
+    /// Takes in a copy that was saved over. `last` is the row's current version of it.
+    pub fn edited(&self, e: store::Edit, last: Sheet) {
+        self.run(move |send| {
+            let seen = store::stamp(&e.copy);
+            let done = (|| {
+                let img = sheet::open(&e.copy)?;
+                let gray = !img.color().has_color();
+                let (mut s, small) = made(img.into_rgb8(), gray, e.from.dpi, 0, e.from.level)?;
+                // What was done to an earlier edited version still fits if the size is the same.
+                if e.now.as_ref() == Some(&last.file) && last.size == s.size {
+                    s = Sheet { file: s.file, ..last };
+                }
+                Ok((s, small))
+            })();
+            send(Msg::Edited(e.copy, seen, done));
+        });
+    }
+
+    /// Pick the app for Edit. Must be called from the window's own thread.
+    pub fn pick_app(&self) {
+        let (tx, ctx) = (self.tx.clone(), self.ctx.clone());
+        crate::dialogs::after_frame(move || {
+            let mut d = rfd::FileDialog::new().set_title("Edit scans in which app?");
+            if cfg!(target_os = "macos") {
+                d = d.set_directory("/Applications").add_filter("Apps", &["app"]);
+            } else if cfg!(windows) {
+                d = d.add_filter("Programs", &["exe"]);
+            }
+            if let Some(p) = d.pick_file() {
+                let _ = tx.send(Msg::Editor(p));
+                ctx.request_repaint();
+            }
         });
     }
 

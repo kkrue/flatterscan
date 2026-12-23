@@ -18,12 +18,15 @@ enum Drag {
 #[derive(Default)]
 pub struct CropView {
     drag: Option<Drag>,
+    /// Where the pointer is on the page, in page pixels, if it's over it.
+    pub over: Option<(f64, f64)>,
 }
 
-/// Page pixels <-> screen, for a page turned clockwise.
+/// Page pixels <-> screen, for a page turned clockwise, then maybe mirrored.
 struct Map {
     rect: Rect,
     turn: u32,
+    mirror: bool,
     w: f64,
     h: f64,
 }
@@ -37,11 +40,12 @@ impl Map {
             270 => (y, 1.0 - x),
             _ => (x, y),
         };
-        self.rect.lerp_inside(Vec2::new(u, v))
+        self.rect.lerp_inside(Vec2::new(if self.mirror { 1.0 - u } else { u }, v))
     }
 
     fn page(&self, p: Pos2) -> (f64, f64) {
         let (u, v) = (((p.x - self.rect.min.x) / self.rect.width()) as f64, ((p.y - self.rect.min.y) / self.rect.height()) as f64);
+        let u = if self.mirror { 1.0 - u } else { u };
         let (x, y) = match self.turn {
             90 => (v, 1.0 - u),
             180 => (1.0 - u, 1.0 - v),
@@ -77,14 +81,14 @@ fn off_segment(p: Pos2, a: Pos2, b: Pos2) -> f32 {
 impl CropView {
     /// Shows the page in `space`. True once a drag that changed the box ends.
     /// `size` is the page's real size in pixels, `dpi` its resolution.
-    pub fn show(&mut self, ui: &mut egui::Ui, space: Vec2, tex: &egui::TextureHandle, size: (u32, u32), turn: u32, dpi: f64, area: &mut Option<PageBox>) -> bool {
+    pub fn show(&mut self, ui: &mut egui::Ui, space: Vec2, tex: &egui::TextureHandle, size: (u32, u32), (turn, mirror): (u32, bool), dpi: f64, area: &mut Option<PageBox>) -> bool {
         let (w, h) = (size.0 as f64, size.1 as f64);
         let shown = if turn % 180 == 90 { Vec2::new(h as f32, w as f32) } else { Vec2::new(w as f32, h as f32) };
         // Room around the page, so sides at the very edge can be grabbed.
         let pad = 14.0;
         let fit = shown * ((space.x - 2.0 * pad) / shown.x).min((space.y - 2.0 * pad) / shown.y);
         let (full, resp) = ui.allocate_exact_size(space, Sense::click_and_drag());
-        let map = Map { rect: Rect::from_center_size(full.center(), fit), turn, w, h };
+        let map = Map { rect: Rect::from_center_size(full.center(), fit), turn, mirror, w, h };
         let p = ui.painter_at(full);
         let page = [(0.0, 0.0), (w, 0.0), (w, h), (0.0, h)].map(|c| map.screen(c));
         let mut mesh = egui::Mesh::with_texture(tex.id());
@@ -122,7 +126,12 @@ impl CropView {
                 self.drag = Some(area.as_ref().map(|b| grab(at, b)).unwrap_or(Drag::New(q.0, q.1)));
             }
         }
-        if let (Some(d), Some(at)) = (self.drag, resp.interact_pointer_pos()) {
+        // The spot where the button was let go counts, not where the pointer has flown to since.
+        let let_go = ui.input(|i| i.events.iter().find_map(|e| match e {
+            egui::Event::PointerButton { pos, pressed: false, .. } => Some(*pos),
+            _ => None,
+        }));
+        if let (Some(d), Some(at)) = (self.drag, let_go.or(resp.interact_pointer_pos())) {
             let q = map.page(at);
             match (d, area.as_mut()) {
                 (Drag::Sides(s), Some(b)) => *b = pull(b, s, q, least),
@@ -144,6 +153,7 @@ impl CropView {
         }
         let ended = resp.drag_stopped() && self.drag.take().is_some();
 
+        self.over = resp.interact_pointer_pos().or(resp.hover_pos()).filter(|at| map.rect.contains(*at)).map(|at| map.page(at));
         if let Some(at) = resp.hover_pos() {
             let icon = match self.drag.or_else(|| area.as_ref().map(|b| grab(at, b))) {
                 Some(Drag::Move(..)) => CursorIcon::Move,
@@ -151,7 +161,7 @@ impl CropView {
                     // As seen on screen, whichever way the page is turned.
                     let n = s.iter().filter(|x| **x).count();
                     let across = (s[0] || s[2]) != (turn % 180 == 90);
-                    let falling = (s[0] == s[1]) != (turn % 180 == 90);
+                    let falling = ((s[0] == s[1]) != (turn % 180 == 90)) != mirror;
                     match (n, across, falling) {
                         (2, _, true) => CursorIcon::ResizeNwSe,
                         (2, _, false) => CursorIcon::ResizeNeSw,
@@ -201,12 +211,12 @@ mod tests {
     #[test]
     fn screen_and_back() {
         for turn in [0, 90, 180, 270] {
-            let m = Map { rect: Rect::from_min_size(egui::pos2(10.0, 20.0), Vec2::new(300.0, 400.0)), turn, w: 2550.0, h: 3300.0 };
+            let m = Map { rect: Rect::from_min_size(egui::pos2(10.0, 20.0), Vec2::new(300.0, 400.0)), turn, mirror: turn == 90, w: 2550.0, h: 3300.0 };
             let q = m.page(m.screen((700.0, 2100.0)));
             assert!((q.0 - 700.0).abs() < 0.5 && (q.1 - 2100.0).abs() < 0.5, "{turn}: {q:?}");
         }
         // Turned right, the page's top left is at the top right.
-        let m = Map { rect: Rect::from_min_size(Pos2::ZERO, Vec2::new(300.0, 400.0)), turn: 90, w: 100.0, h: 100.0 };
+        let m = Map { rect: Rect::from_min_size(Pos2::ZERO, Vec2::new(300.0, 400.0)), turn: 90, mirror: false, w: 100.0, h: 100.0 };
         assert_eq!(m.screen((0.0, 0.0)), egui::pos2(300.0, 0.0));
     }
 

@@ -25,6 +25,13 @@ struct Thumb {
 struct Large {
     file: String,
     base: Option<RgbImage>,
+    /// Every pixel of it, for the magnifier.
+    full: Option<RgbImage>,
+    /// Loaded without its printing dots.
+    smooth: bool,
+    /// For whitening what the magnifier shows, and what it was measured with.
+    paper: Option<(Sheet, (flatterscan::Whitener, i64, i64))>,
+    lens: Option<egui::TextureHandle>,
     /// The texture, and the whitening and crop it was made with.
     made: Option<(Sheet, egui::TextureHandle)>,
 }
@@ -58,6 +65,9 @@ pub struct App {
     /// The files being saved: anything added meanwhile stays in the row.
     going: Vec<String>,
     note: Option<(String, bool, Instant)>,
+    /// An edited copy is being taken in.
+    taking: bool,
+    looked: Instant,
 }
 
 fn texture(ctx: &egui::Context, name: &str, img: &RgbImage) -> egui::TextureHandle {
@@ -115,6 +125,8 @@ impl App {
             saving: false,
             going: vec![],
             note: None,
+            taking: false,
+            looked: Instant::now(),
         }
     }
 
@@ -255,13 +267,37 @@ impl App {
             Msg::Small(f, i) => {
                 self.thumbs.insert(f, Thumb { base: i, made: None });
             }
-            Msg::Large(f, r) => {
-                if let Some(l) = self.large.as_mut().filter(|l| l.file == f) {
+            Msg::Large(f, smooth, r) => {
+                if let Some(l) = self.large.as_mut().filter(|l| l.file == f && l.smooth == smooth) {
                     match r {
-                        Ok(i) => l.base = Some(i),
+                        Ok((base, full, dots)) => {
+                            (l.base, l.full, l.made, l.paper) = (Some(base), Some(full), None, None);
+                            if smooth && !dots {
+                                self.say("No printing dots found in this one, so Descreen leaves it as it is.", false);
+                            }
+                        }
                         Err(e) => self.say(format!("{e:#}"), true),
                     }
                 }
+            }
+            Msg::Editor(p) => {
+                self.set.editor = p;
+                self.edit();
+            }
+            Msg::Editing(r) => {
+                self.busy = None;
+                match r {
+                    Ok(e) => {
+                        self.ses.edits.retain(|x| x.copy != e.copy);
+                        self.ses.edits.push(e);
+                        self.keep();
+                    }
+                    Err(e) => self.say(format!("{e:#}"), true),
+                }
+            }
+            Msg::Edited(copy, seen, r) => {
+                self.taking = false;
+                self.edited(copy, seen, r);
             }
             Msg::Edges(f, b) => match (b, self.ses.sheets.iter_mut().find(|s| s.file == f)) {
                 (Some(b), Some(s)) => {
@@ -329,13 +365,95 @@ impl App {
         }
     }
 
+    /// Opens the shown scan in the other app, or asks which app first.
+    fn edit(&mut self) {
+        if !self.set.editor.exists() {
+            self.work.pick_app();
+            return;
+        }
+        let Some(s) = self.ses.sheets.get(self.pick).cloned() else { return };
+        // Nothing done to it here since it was handed over: carry on with the same copy.
+        let plain = |s: &Sheet| s.area.is_none() && s.turn == 0 && !s.white && !s.mirror && !s.smooth;
+        let had = self.ses.edits.iter().position(|e| e.copy.is_file() && ((e.now.is_none() && e.from == s) || (e.now.as_ref() == Some(&s.file) && plain(&s))));
+        if let Some(i) = had {
+            if let Err(e) = crate::work::open_in(&self.set.editor, &self.ses.edits[i].copy) {
+                self.say(format!("{e:#}"), true);
+            }
+            return;
+        }
+        // Another round starts from how it looks now; the older copy no longer counts.
+        self.ses.edits.retain(|e| e.from.file != s.file && e.now.as_ref() != Some(&s.file));
+        let stem = s.file.split('.').next().unwrap_or_default();
+        let copy = (1..).map(|n| store::dir().join("edits").join(format!("scan {} {}-{n}.png", self.pick + 1, &stem[stem.len().saturating_sub(6)..]))).find(|p| !p.exists()).unwrap();
+        self.busy = Some("Opening…");
+        self.work.edit(s, copy, self.set.editor.clone());
+    }
+
+    /// Has the other app saved over a copy?
+    fn watch(&mut self, ctx: &egui::Context) {
+        if self.ses.edits.is_empty() {
+            return;
+        }
+        ctx.request_repaint_after(Duration::from_millis(1000));
+        if self.looked.elapsed() < Duration::from_millis(900) || self.taking || self.busy.is_some() || self.saving || self.scanning {
+            return;
+        }
+        self.looked = Instant::now();
+        for e in &self.ses.edits {
+            let now = store::stamp(&e.copy);
+            // Changed, and not still being written.
+            let settled = now.is_some_and(|(t, _)| t.elapsed().is_ok_and(|d| d > Duration::from_millis(600)));
+            if now == e.seen || !settled {
+                continue;
+            }
+            let here = |f: &String| self.ses.sheets.iter().find(|s| s.file == *f);
+            if let Some(s) = e.now.as_ref().and_then(here).or_else(|| here(&e.from.file)) {
+                self.taking = true;
+                self.work.edited(e.clone(), s.clone());
+                return;
+            }
+        }
+    }
+
+    fn edited(&mut self, copy: std::path::PathBuf, seen: Option<(std::time::SystemTime, u64)>, r: anyhow::Result<(Sheet, RgbImage)>) {
+        let Some(i) = self.ses.edits.iter().position(|e| e.copy == copy) else { return };
+        let (new, small) = match r {
+            Ok(x) => x,
+            Err(e) => {
+                self.ses.edits[i].seen = seen;
+                self.say(format!("Couldn't take in the edited picture: {e:#}"), true);
+                return;
+            }
+        };
+        let e = &mut self.ses.edits[i];
+        e.seen = seen;
+        let (from, before) = (e.from.file.clone(), e.now.replace(new.file.clone()));
+        self.thumbs.insert(new.file.clone(), Thumb { base: small, made: None });
+        if let Some((old, at)) = before.and_then(|f| self.ses.sheets.iter().position(|s| s.file == f).map(|at| (f, at))) {
+            // Saved again: the new version takes the last one's place, and Bring Back still gives the original.
+            self.ses.sheets[at] = new.clone();
+            for g in &mut self.ses.gone {
+                g.made.iter_mut().filter(|f| **f == old).for_each(|f| *f = new.file.clone());
+            }
+            store::forget(&old);
+            self.thumbs.remove(&old);
+        } else if let Some(at) = self.ses.sheets.iter().position(|s| s.file == from) {
+            let old = std::mem::replace(&mut self.ses.sheets[at], new.clone());
+            self.put_aside(at, vec![old], vec![new.file]);
+        }
+        self.keep();
+        self.say("Your edit is in.", false);
+    }
+
     /// The chosen scans, in the row's order.
     fn chosen(&self) -> Vec<Sheet> {
         self.ses.sheets.iter().enumerate().filter(|(i, s)| *i == self.pick || self.also.contains(&s.file)).map(|(_, s)| s.clone()).collect()
     }
 
     /// What FlatterScan is for: books, big things in pieces, a glass full of photos.
-    fn tools(&mut self, ui: &mut egui::Ui) {
+    /// Also Scan Again and Delete, which it hands back.
+    fn tools(&mut self, ui: &mut egui::Ui) -> (bool, bool) {
+        let (mut again, mut delete) = (false, false);
         let all = self.chosen();
         let n = all.len();
         let free = self.busy.is_none() && !self.saving && !self.scanning;
@@ -365,13 +483,37 @@ impl App {
                 self.busy = Some("Splitting…");
                 self.work.split(all);
             }
+            ui.separator();
+            let name = self.set.editor.file_stem().map(|n| n.to_string_lossy().into_owned()).filter(|_| self.set.editor.exists());
+            let label = name.map(|n| format!("Edit in {n}")).unwrap_or_else(|| "Edit in…".into());
+            if ui.add_enabled(free, egui::Button::new(label)).on_hover_text("Opens this scan in another app. Save it there under the same name, and it's replaced here.").clicked() {
+                self.edit();
+            }
+            if self.set.editor.exists() {
+                ui.menu_button("⏷", |ui| {
+                    if ui.button("Use Another App…").clicked() {
+                        self.work.pick_app();
+                        ui.close_menu();
+                    }
+                });
+            }
+            ui.separator();
+            let idle = !self.saving && self.busy.is_none();
+            let free = self.caps.is_some() && !self.scanning && idle;
+            again = ui.add_enabled(free, egui::Button::new("Scan Again")).on_hover_text("Scan this one again, in its place").clicked();
+            delete = ui.add_enabled(idle, egui::Button::new("Delete")).clicked();
+            ui.separator();
             if let Some(b) = self.busy {
                 ui.spinner();
                 ui.label(b);
             } else if n > 1 {
                 ui.label(format!("{n} chosen"));
+            } else if let Some(s) = self.ses.sheets.get(self.pick) {
+                let (w, h) = s.mm();
+                ui.label(format!("{w:.0} × {h:.0} mm, {} dpi", s.dpi));
             }
         });
+        (again, delete)
     }
 
     // ------------------------------------------------------------ left: settings
@@ -552,7 +694,7 @@ impl App {
                                 if t.made.as_ref().is_none_or(|m| m.0 != s) {
                                     // While a box is being dragged the row can wait.
                                     if t.made.is_none() || !ctx.input(|i| i.pointer.any_down()) {
-                                        t.made = Some((s.clone(), texture(&ctx, &format!("small {}", s.file), &turned(s.cut(&t.base), s.turn))));
+                                        t.made = Some((s.clone(), texture(&ctx, &format!("small {}", s.file), &turned(s.cut(&t.base), s.turn, s.mirror))));
                                     } else {
                                         ctx.request_repaint_after(Duration::from_millis(100));
                                     }
@@ -652,13 +794,20 @@ impl App {
             return;
         };
         let mut s = before.clone();
-        let (mut again, mut delete, mut edges) = (false, false, false);
+        let mut edges = false;
         ui.horizontal_wrapped(|ui| {
             if ui.button("⟲").on_hover_text("Turn left").clicked() {
-                s.turn = (s.turn + 270) % 360;
+                s.turn_by(270);
             }
             if ui.button("⟳").on_hover_text("Turn right").clicked() {
-                s.turn = (s.turn + 90) % 360;
+                s.turn_by(90);
+            }
+            if ui.add(egui::Button::new("Mirror").selected(s.mirror)).on_hover_text("Flip it left to right").clicked() {
+                s.mirror = !s.mirror;
+            }
+            ui.separator();
+            if ui.add(egui::Button::new("🔍 Magnifier").selected(self.set.magnify)).on_hover_text("Shows every pixel of the scan where you point").clicked() {
+                self.set.magnify = !self.set.magnify;
             }
             ui.separator();
             edges = ui.button("Find Edges").clicked();
@@ -671,23 +820,21 @@ impl App {
                 ui.spacing_mut().slider_width = 110.0;
                 ui.add(egui::Slider::new(&mut s.level, 0.0..=1.0).show_value(false)).on_hover_text("Further right, more of what's faint goes");
             }
-            ui.separator();
-            let idle = !self.saving && self.busy.is_none();
-            let free = self.caps.is_some() && !self.scanning && idle;
-            again = ui.add_enabled(free, egui::Button::new("Scan Again")).on_hover_text("Scan this one again, in its place").clicked();
-            delete = ui.add_enabled(idle, egui::Button::new("Delete")).clicked();
-            ui.separator();
-            let (w, h) = s.mm();
-            ui.label(format!("{w:.0} × {h:.0} mm, {} dpi", s.dpi));
+            ui.checkbox(&mut s.smooth, "Descreen").on_hover_text("Takes out the dots of a printed picture. Best on scans of 600 dpi and up; look with the magnifier.");
         });
-        self.tools(ui);
+        let (again, delete) = self.tools(ui);
         ui.add_space(2.0);
 
         // Load it if it isn't the one shown.
         if self.large.as_ref().is_none_or(|l| l.file != s.file) {
-            self.work.large(s.file.clone());
+            self.work.large(s.file.clone(), s.dpi, s.smooth);
             self.crop = CropView::default();
-            self.large = Some(Large { file: s.file.clone(), base: None, made: None });
+            self.large = Some(Large { file: s.file.clone(), base: None, full: None, smooth: s.smooth, paper: None, lens: None, made: None });
+        }
+        if let Some(l) = self.large.as_mut().filter(|l| l.smooth != s.smooth) {
+            // The old picture stays up until the other is ready.
+            l.smooth = s.smooth;
+            self.work.large(s.file.clone(), s.dpi, s.smooth);
         }
         let l = self.large.as_mut().unwrap();
         let space = ui.available_size();
@@ -701,7 +848,7 @@ impl App {
         let mut dragging = false;
         match &l.made {
             Some((_, t)) if space.x > 60.0 && space.y > 60.0 => {
-                self.crop.show(ui, space, t, s.size, s.turn, s.dpi as f64, &mut s.area);
+                self.crop.show(ui, space, t, s.size, (s.turn, s.mirror), s.dpi as f64, &mut s.area);
                 dragging = ui.input(|i| i.pointer.any_down());
             }
             _ => {
@@ -709,6 +856,9 @@ impl App {
             }
         }
 
+        if self.set.magnify {
+            lens(ui.ctx(), self.large.as_mut().unwrap(), &s, self.crop.over);
+        }
         if s != before {
             if s.white != before.white || s.level != before.level {
                 // How much to fade is remembered for the next scans.
@@ -779,6 +929,68 @@ impl App {
     }
 }
 
+/// The magnifier: one pixel of the scan to one of the screen (as the system
+/// counts them), beside the pointer, the way the page is shown.
+fn lens(ctx: &egui::Context, l: &mut Large, s: &Sheet, over: Option<(f64, f64)>) {
+    const SIDE: f32 = 460.0;
+    let (Some(full), Some((x, y)), Some(at)) = (&l.full, over, ctx.pointer_latest_pos()) else { return };
+    let n = SIDE as i64;
+    let (x0, y0) = (x as i64 - n / 2, y as i64 - n / 2);
+    let mut part = RgbImage::from_fn(n as u32, n as u32, |i, j| {
+        let (x, y) = (x0 + i as i64, y0 + j as i64);
+        if x >= 0 && y >= 0 && x < full.width() as i64 && y < full.height() as i64 { *full.get_pixel(x as u32, y as u32) } else { image::Rgb([16, 17, 20]) }
+    });
+    if s.white {
+        let old = l.paper.as_ref().is_none_or(|(m, _)| m.level != s.level || (m.area != s.area && !ctx.input(|i| i.pointer.any_down())));
+        if old {
+            l.paper = Some((s.clone(), s.whitener(full)));
+        }
+        let (w, px, py) = &l.paper.as_ref().unwrap().1;
+        part = w.apply(&part, x0 - px, y0 - py);
+    }
+    let part = turned(part, s.turn, s.mirror);
+    let img = egui::ColorImage::from_rgb([n as usize, n as usize], part.as_raw());
+    match &mut l.lens {
+        Some(t) => t.set(img, egui::TextureOptions::NEAREST),
+        None => l.lens = Some(ctx.load_texture("lens", img, egui::TextureOptions::NEAREST)),
+    }
+    // Beside the pointer, on whichever side there's room.
+    let room = ctx.screen_rect().shrink(6.0);
+    let put = |p: f32, lo: f32, hi: f32| if p + 28.0 + SIDE <= hi { p + 28.0 } else if p - 28.0 - SIDE >= lo { p - 28.0 - SIDE } else { hi - SIDE };
+    let (mut left, top) = (put(at.x, room.min.x, room.max.x), put(at.y, room.min.y, room.max.y));
+    if (left..left + SIDE).contains(&at.x) && (top..top + SIDE).contains(&at.y) {
+        // No room either way: over the settings then, never over the spot itself.
+        left = if at.x > room.center().x { at.x - 28.0 - SIDE } else { at.x + 28.0 };
+    }
+    let rect = egui::Rect::from_min_size(egui::pos2(left, top), Vec2::splat(SIDE));
+    let p = ctx.layer_painter(egui::LayerId::new(egui::Order::Tooltip, "lens".into())).with_clip_rect(rect.expand(3.0));
+    p.image(l.lens.as_ref().unwrap().id(), rect, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::WHITE);
+    // The crop box's edge, where it passes by.
+    if let Some(b) = &s.area {
+        let c = b.corners().map(|(cx, cy)| {
+            let (dx, dy) = ((cx - x) as f32, (cy - y) as f32);
+            let (dx, dy) = match s.turn {
+                90 => (-dy, dx),
+                180 => (-dx, -dy),
+                270 => (dy, -dx),
+                _ => (dx, dy),
+            };
+            rect.center() + Vec2::new(if s.mirror { -dx } else { dx }, dy)
+        });
+        let clip = p.with_clip_rect(rect);
+        for i in 0..4 {
+            clip.line_segment([c[i], c[(i + 1) % 4]], Stroke::new(3.0_f32, Color32::BLACK));
+            clip.line_segment([c[i], c[(i + 1) % 4]], Stroke::new(1.0_f32, Color32::WHITE));
+        }
+    }
+    // Where the pointer is.
+    for (r, w, c) in [(7.0, 3.0_f32, Color32::from_black_alpha(140)), (7.0, 1.0_f32, Color32::WHITE)] {
+        p.circle_stroke(rect.center(), r, Stroke::new(w, c));
+    }
+    p.rect_stroke(rect, 0.0, Stroke::new(3.0_f32, Color32::from_rgb(0, 98, 190)), egui::StrokeKind::Outside);
+    ctx.request_repaint_after(Duration::from_millis(60));
+}
+
 fn open_folder(p: &Path) {
     let program = if cfg!(target_os = "macos") {
         "open"
@@ -800,6 +1012,7 @@ impl eframe::App for App {
             self.adding += dropped.len();
             self.work.add(dropped, self.auto(), self.set.white, self.set.level);
         }
+        self.watch(ctx);
         self.keys(ctx);
         egui::SidePanel::left("settings").exact_width(310.0).resizable(false).show(ctx, |ui| {
             egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| self.settings(ui));

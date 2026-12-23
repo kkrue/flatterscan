@@ -14,6 +14,7 @@ mod orient;
 mod page;
 mod pdf;
 mod raster;
+mod screen;
 mod spine;
 mod split;
 mod stitch;
@@ -26,7 +27,8 @@ pub use page::{cut_page, find_page, PageBox};
 pub use pdf::write_pdf;
 pub use split::{split_photos, Photo, SplitOptions};
 pub use stitch::{stitch, StitchOptions, Stitched};
-pub use tidy::{text_tilt, text_turns, whiten};
+pub use screen::{descreen, screen_ruling};
+pub use tidy::{text_tilt, text_turns, whiten, Whitener};
 
 /// The resolution a scanner wrote into a JPEG, if it did. `head` is the start
 /// of the file; 18 bytes are enough.

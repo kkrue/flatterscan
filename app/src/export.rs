@@ -67,7 +67,7 @@ pub fn save(waiting: &Path, sheets: &[Sheet], dir: &Path, prefix: &str, mut numb
             Ok(())
         };
         if f == Format::Pdf {
-            let pages = sheets.iter().map(|s| Ok((page_jpeg(&waiting.join(&s.file), s)?, s.turn, s.dpi))).collect::<Result<Vec<_>>>()?;
+            let pages = sheets.iter().map(|s| page_jpeg(&waiting.join(&s.file), s).map(|(d, turn)| (d, turn, s.dpi))).collect::<Result<Vec<_>>>()?;
             return put(&pdf(&pages)?);
         }
         for s in sheets {
@@ -84,10 +84,10 @@ pub fn save(waiting: &Path, sheets: &[Sheet], dir: &Path, prefix: &str, mut numb
 }
 
 /// Cropped and whitened, in gray if it was scanned in gray.
-fn cut(file: &Path, s: &Sheet, turn: u32) -> Result<DynamicImage> {
+fn cut(file: &Path, s: &Sheet, turn: u32, mirror: bool) -> Result<DynamicImage> {
     let img = sheet::open(file)?;
     let gray = !img.color().has_color();
-    let out = sheet::turned(s.cut(&img.into_rgb8()), turn);
+    let out = sheet::turned(s.cut(&img.into_rgb8()), turn, mirror);
     Ok(like(out, gray))
 }
 
@@ -107,31 +107,35 @@ pub fn jpeg(img: &DynamicImage, dpi: u32) -> Result<Vec<u8>> {
 
 /// The scan's own JPEG data, if nothing in the picture itself has to change.
 fn untouched(file: &Path, s: &Sheet) -> Result<Option<Vec<u8>>> {
-    if s.area.is_some() || s.white {
+    if s.area.is_some() || s.white || s.mirror || s.smooth {
         return Ok(None);
     }
     let data = std::fs::read(file)?;
     Ok(jpeg_info(&data).is_ok_and(|i| matches!(i.parts, 1 | 3)).then_some(data))
 }
 
-/// For a PDF page: turning is only noted on the page, so it's not done here.
-fn page_jpeg(file: &Path, s: &Sheet) -> Result<Vec<u8>> {
-    match untouched(file, s)? {
-        Some(d) => Ok(d),
-        None => jpeg(&cut(file, s, 0)?, s.dpi),
+/// For a PDF page: the picture, and the turn that's only noted on the page
+/// (a mirrored one is turned here, since a page can't note that).
+fn page_jpeg(file: &Path, s: &Sheet) -> Result<(Vec<u8>, u32)> {
+    if s.mirror {
+        return Ok((jpeg(&cut(file, s, s.turn, true)?, s.dpi)?, 0));
     }
+    Ok((match untouched(file, s)? {
+        Some(d) => d,
+        None => jpeg(&cut(file, s, 0, false)?, s.dpi)?,
+    }, s.turn))
 }
 
-fn picture(file: &Path, s: &Sheet, f: Format) -> Result<Vec<u8>> {
+pub fn picture(file: &Path, s: &Sheet, f: Format) -> Result<Vec<u8>> {
     if f == Format::Jpeg {
         if s.turn == 0 {
             if let Some(d) = untouched(file, s)? {
                 return Ok(d);
             }
         }
-        return jpeg(&cut(file, s, s.turn)?, s.dpi);
+        return jpeg(&cut(file, s, s.turn, s.mirror)?, s.dpi);
     }
-    png(&cut(file, s, s.turn)?, s.dpi)
+    png(&cut(file, s, s.turn, s.mirror)?, s.dpi)
 }
 
 pub fn png(img: &DynamicImage, dpi: u32) -> Result<Vec<u8>> {
@@ -207,7 +211,7 @@ mod tests {
         let img = RgbImage::from_fn(400, 300, |x, _| image::Rgb([if x < 200 { 220 } else { 30 }, 80, 80]));
         let raw = jpeg(&like(img, false), 200).unwrap();
         std::fs::write(wait.join("a.jpg"), &raw).unwrap();
-        let a = Sheet { file: "a.jpg".into(), size: (400, 300), dpi: 200, turn: 0, area: None, white: false, level: 0.4, spread: false };
+        let a = Sheet { file: "a.jpg".into(), size: (400, 300), dpi: 200, turn: 0, area: None, white: false, level: 0.4, spread: false, mirror: false, smooth: false };
         let b = Sheet { turn: 90, area: Some(PageBox { x: 100.0, y: 100.0, w: 120.0, h: 60.0, angle: 0.0 }), ..a.clone() };
         std::fs::write(out.join("Trip 002.jpg"), b"mine").unwrap();
         let (made, next) = save(&wait, &[a.clone(), b.clone()], &out, "Trip ", 1, Format::Jpeg).unwrap();
@@ -225,7 +229,7 @@ mod tests {
         let (made, next) = save(&wait, &[a, b], &out, "x", 9, Format::Pdf).unwrap();
         assert_eq!((made.len(), next), (1, 10));
         // One bad page: nothing is left behind.
-        let bad = Sheet { file: "none.jpg".into(), size: (1, 1), dpi: 200, turn: 0, area: None, white: false, level: 0.0, spread: false };
+        let bad = Sheet { file: "none.jpg".into(), size: (1, 1), dpi: 200, turn: 0, area: None, white: false, level: 0.0, spread: false, mirror: false, smooth: false };
         let good = Sheet { file: "a.jpg".into(), size: (400, 300), ..bad.clone() };
         assert!(save(&wait, &[good, bad], &out, "z", 1, Format::Jpeg).is_err());
         assert!(!out.join("z001.jpg").exists());

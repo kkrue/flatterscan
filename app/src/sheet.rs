@@ -2,7 +2,7 @@
 //! cropping, turning and whitening happen when it's shown and when it's saved.
 
 use anyhow::{Context, Result};
-use flatterscan::{cut_page, find_page, text_tilt, text_turns, whiten, PageBox};
+use flatterscan::{cut_page, descreen, find_page, text_tilt, text_turns, whiten, PageBox};
 use image::{imageops, DynamicImage, RgbImage};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
@@ -24,6 +24,12 @@ pub struct Sheet {
     /// Looks like an open book.
     #[serde(default)]
     pub spread: bool,
+    /// Flipped left to right, as seen once it's turned.
+    #[serde(default)]
+    pub mirror: bool,
+    /// Printing dots taken out.
+    #[serde(default)]
+    pub smooth: bool,
 }
 
 /// What to do to a fresh scan without being asked.
@@ -83,24 +89,43 @@ fn level(b: &PageBox, size: (u32, u32)) -> PageBox {
     PageBox { x: (x0 + x1) / 2.0, y: (y0 + y1) / 2.0, w: x1 - x0, h: y1 - y0, angle: 0.0 }
 }
 
-pub fn turned(img: RgbImage, turn: u32) -> RgbImage {
-    match turn {
+pub fn turned(img: RgbImage, turn: u32, mirror: bool) -> RgbImage {
+    let img = match turn {
         90 => imageops::rotate90(&img),
         180 => imageops::rotate180(&img),
         270 => imageops::rotate270(&img),
         _ => img,
-    }
+    };
+    if mirror { imageops::flip_horizontal(&img) } else { img }
 }
 
 impl Sheet {
-    /// Cropped and whitened, not yet turned. `img` may be a smaller copy of the scan.
+    /// Turns it clockwise as it's seen (a mirrored one turns the other way inside).
+    pub fn turn_by(&mut self, deg: u32) {
+        self.turn = (self.turn + if self.mirror { 360 - deg } else { deg }) % 360;
+    }
+
+    /// Descreened, cropped and whitened, not yet turned. `img` may be a smaller
+    /// copy of the scan; that's too coarse to show any dots.
     pub fn cut(&self, img: &RgbImage) -> RgbImage {
+        let clean = if self.smooth && img.dimensions() == self.size { descreen(img, self.dpi as f32) } else { None };
+        let img = clean.as_ref().unwrap_or(img);
         let k = img.width() as f64 / self.size.0 as f64;
         let cut = match &self.area {
             Some(b) => cut_page(img, &PageBox { x: b.x * k, y: b.y * k, w: b.w * k, h: b.h * k, angle: b.angle }),
             None => img.clone(),
         };
         if self.white { whiten(&cut, self.dpi as f32 * k as f32, self.level) } else { cut }
+    }
+
+    /// Measures the paper for whitening parts of `img`, a full-size copy: the
+    /// measurer, and the corner it counts from.
+    pub fn whitener(&self, img: &RgbImage) -> (flatterscan::Whitener, i64, i64) {
+        let whole = PageBox { x: self.size.0 as f64 / 2.0, y: self.size.1 as f64 / 2.0, w: self.size.0 as f64, h: self.size.1 as f64, angle: 0.0 };
+        let b = level(&self.area.unwrap_or(whole), self.size);
+        let (x, y) = ((b.x - b.w / 2.0) as u32, (b.y - b.h / 2.0) as u32);
+        let part = imageops::crop_imm(img, x, y, (b.w as u32).max(1), (b.h as u32).max(1)).to_image();
+        (flatterscan::Whitener::new(&part, self.dpi as f32, self.level), x as i64, y as i64)
     }
 
     /// The whole scan as shown behind the crop box: whitened where it's kept.
@@ -133,17 +158,27 @@ mod tests {
 
     #[test]
     fn remembered() {
-        let s = Sheet { file: "a.jpg".into(), size: (10, 20), dpi: 300, turn: 90, area: Some(PageBox { x: 1.0, y: 2.0, w: 3.0, h: 4.0, angle: 0.5 }), white: true, level: 0.4, spread: true };
+        let s = Sheet { file: "a.jpg".into(), size: (10, 20), dpi: 300, turn: 90, area: Some(PageBox { x: 1.0, y: 2.0, w: 3.0, h: 4.0, angle: 0.5 }), white: true, level: 0.4, spread: true, mirror: true, smooth: true };
         assert_eq!(serde_json::from_str::<Sheet>(&serde_json::to_string(&s).unwrap()).unwrap(), s);
     }
 
     #[test]
     fn smaller_copy_cuts_the_same_part() {
         let img = RgbImage::from_fn(800, 600, |x, y| image::Rgb([if x > 400 && y > 300 { 255 } else { 0 }; 3]));
-        let s = Sheet { file: String::new(), size: (800, 600), dpi: 100, turn: 0, area: Some(PageBox { x: 600.0, y: 450.0, w: 300.0, h: 200.0, angle: 0.0 }), white: false, level: 0.0, spread: false };
+        let s = Sheet { file: String::new(), size: (800, 600), dpi: 100, turn: 0, area: Some(PageBox { x: 600.0, y: 450.0, w: 300.0, h: 200.0, angle: 0.0 }), white: false, level: 0.0, spread: false, mirror: false, smooth: false };
         assert_eq!(s.cut(&img).dimensions(), (300, 200));
         let small = s.cut(&imageops::thumbnail(&img, 400, 300));
         assert_eq!(small.dimensions(), (150, 100));
         assert!(small.pixels().all(|p| p.0[0] > 250));
+    }
+
+    #[test]
+    fn turning_a_mirrored_one() {
+        // Whatever the order of clicks, a turn right is a turn right as seen.
+        let img = RgbImage::from_fn(3, 2, |x, y| image::Rgb([(x * 10 + y) as u8; 3]));
+        let mut s = Sheet { file: String::new(), size: (3, 2), dpi: 100, turn: 90, area: None, white: false, level: 0.0, spread: false, mirror: true, smooth: false };
+        let before = turned(img.clone(), s.turn, s.mirror);
+        s.turn_by(90);
+        assert_eq!(turned(img, s.turn, s.mirror), imageops::rotate90(&before));
     }
 }
