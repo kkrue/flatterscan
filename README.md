@@ -18,6 +18,10 @@ Download it from [Releases](https://github.com/kkrue/flatterscan/releases/latest
   Privacy & Security, scroll down and click Open Anyway.
 - **Windows** 10 and 11: `FlatterScan-Setup-<version>.exe`. If Windows says it protected your PC,
   click More info, then Run anyway.
+- **Linux**: `FlatterScan-linux-x86_64.tar.gz` for ordinary PCs, `FlatterScan-linux-arm64.tar.gz` for the
+  Raspberry Pi with a 64-bit system. Unpack it and run `./install.sh` in its folder, without sudo.
+  It goes in the menu under Graphics; `./install.sh --remove` takes it out again.
+  Tested on Raspberry Pi OS and Ubuntu. Others should work if they're from about 2018 or later.
 
 When it starts it looks here for a newer version, and asks before installing it.
 
@@ -98,6 +102,8 @@ With [Rust](https://rustup.rs) installed, on a Mac:
 - `./make-app.sh` builds FlatterScan.app and puts it in Applications.
 - `./make-windows.sh` makes the Windows program and its installer in `target/windows`.
   It needs `rustup target add x86_64-pc-windows-gnu` and `brew install mingw-w64 makensis` once.
+- `./make-linux.sh` makes both Linux versions, on a Mac or on Linux. It needs Python 3 and
+  `rustup target add x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu` once.
 - `./make-release.sh "What's new"` publishes the version in `app/Cargo.toml` as a GitHub release,
   which is where copies of FlatterScan get their updates.
 - `cargo build --release` builds just the command line tool, `target/release/flatterscan`.

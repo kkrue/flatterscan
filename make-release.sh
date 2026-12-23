@@ -7,8 +7,10 @@
 #   FlatterScan-mac.zip             the Mac app (Apple chips), for new users and the updater
 #   FlatterScan-Setup-<version>.exe  the Windows installer, for new users
 #   FlatterScan-windows.exe          the Windows program on its own, for the updater
+#   FlatterScan-linux-x86_64.tar.gz, FlatterScan-linux-arm64.tar.gz
+#                               Linux, for new users and the updater
 #   checksums.txt               their SHA-256 fingerprints, checked before installing
-# Needs: gh (signed in), and everything make-app.sh and make-windows.sh need.
+# Needs: gh (signed in), and everything make-app.sh, make-windows.sh and make-linux.sh need.
 set -euo pipefail
 cd "$(dirname "$0")"
 export PATH="$HOME/.cargo/bin:/opt/homebrew/opt/rustup/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
@@ -32,13 +34,15 @@ fi
 
 ./make-app.sh --no-install
 ./make-windows.sh
+./make-linux.sh
 
 OUT=target/release-files
 rm -rf "$OUT"; mkdir -p "$OUT"
 ditto -c -k --keepParent target/FlatterScan.app "$OUT/FlatterScan-mac.zip"
 cp "target/windows/FlatterScan.exe" "$OUT/FlatterScan-windows.exe"
 cp "target/windows/FlatterScan Setup $VERSION.exe" "$OUT/FlatterScan-Setup-$VERSION.exe"
-(cd "$OUT" && shasum -a 256 FlatterScan-mac.zip FlatterScan-windows.exe "FlatterScan-Setup-$VERSION.exe" > checksums.txt)
+cp target/linux/FlatterScan-linux-*.tar.gz "$OUT/"
+(cd "$OUT" && shasum -a 256 FlatterScan-mac.zip FlatterScan-windows.exe "FlatterScan-Setup-$VERSION.exe" FlatterScan-linux-*.tar.gz > checksums.txt)
 if [ -n "$DRY" ]; then
     echo "Made $OUT for $TAG. Nothing was published."
     exit 0
@@ -48,10 +52,12 @@ fi
 WHICH="**Which file do I need?**
 - **Windows:** \`FlatterScan-Setup-$VERSION.exe\`, the installer.
 - **Mac** (Apple chips): \`FlatterScan-mac.zip\`. Unzip it and drag FlatterScan into Applications.
+- **Linux PC:** \`FlatterScan-linux-x86_64.tar.gz\`. Unpack it and run \`./install.sh\` in its folder.
+- **Raspberry Pi** (64-bit): \`FlatterScan-linux-arm64.tar.gz\`, the same way.
 
 You can ignore the others. \`FlatterScan-windows.exe\` is the program without its installer, and \`checksums.txt\` is for checking downloads. FlatterScan uses them to update itself."
 
 gh release create "$TAG" --repo "$REPO" --title "FlatterScan $VERSION" --notes "$WHICH
 
-${NOTES:-FlatterScan $VERSION}" "$OUT/FlatterScan-mac.zip" "$OUT/FlatterScan-windows.exe" "$OUT/FlatterScan-Setup-$VERSION.exe" "$OUT/checksums.txt"
+${NOTES:-FlatterScan $VERSION}" "$OUT/FlatterScan-mac.zip" "$OUT/FlatterScan-windows.exe" "$OUT/FlatterScan-Setup-$VERSION.exe" "$OUT"/FlatterScan-linux-*.tar.gz "$OUT/checksums.txt"
 echo "Released $TAG. Copies of FlatterScan will offer it the next time they start."
