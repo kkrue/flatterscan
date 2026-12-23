@@ -118,3 +118,31 @@ fn nothing_in_common_is_an_error() {
     assert!(e.contains("overlap"), "{e}");
     assert!(stitch(&[poster(900, 1100, 1)], &opt()).is_err());
 }
+
+#[test]
+fn lid_past_the_paper_is_cut_away() {
+    // White paper with print; up to 2 mm of its bare margin may go too.
+    let mut p = RgbImage::from_pixel(1000, 1700, Rgb([250; 3]));
+    let ink = poster(700, 1400, 33);
+    imageops::replace(&mut p, &ink, 150, 150);
+    let scan = |mid: (f32, f32), deg: f32| {
+        let mut s = piece(&p, mid, deg, 1.0);
+        let (sn, c) = deg.to_radians().sin_cos();
+        for (x, y, q) in s.enumerate_pixels_mut() {
+            let (dx, dy) = (x as f32 - 450.0, y as f32 - 550.0);
+            let px = mid.0 + c * dx - sn * dy;
+            let out = (-px).max(px - 999.0);
+            if out > 0.0 {
+                // The lid, in shadow near the paper.
+                *q = Rgb([(195.0 + 35.0 * (out / 300.0).min(1.0)) as u8; 3]);
+            }
+        }
+        s
+    };
+    // Lying across: each scan runs past a different side of the paper.
+    let s = stitch(&[scan((430.0, 455.0), 90.3), scan((580.0, 1245.0), -90.0)], &opt()).unwrap();
+    let turned = imageops::rotate270(&s.image);
+    let (w, h) = turned.dimensions();
+    assert!((976..1010).contains(&w) && (1676..1710).contains(&h), "{w} x {h}");
+    assert!(s.notes.is_empty(), "{:?}", s.notes);
+}

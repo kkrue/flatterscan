@@ -117,11 +117,14 @@ pub fn stitch(pieces: &[RgbImage], opt: &StitchOptions) -> Result<Stitched> {
         }
     };
     let error = middle(links.iter().flat_map(|l| l.pts.iter().map(|(p, q)| dist(places[l.a].at(*p), places[l.b].at(*q)))).collect());
-    let (mut image, mut bare) = paint(pieces, &places, &used, dpi);
+    let ends: Vec<Vec<End>> = pieces.par_iter().map(|p| if opt.trim { paper_ends(p, dpi) } else { vec![] }).collect();
+    let (mut image, mut bare) = paint(pieces, &places, &used, &ends, dpi);
     let mut notes = vec![];
     let left_out: Vec<usize> = (0..pieces.len()).filter(|i| !used.contains(i)).collect();
     if opt.trim {
-        if let Some(b) = crate::find_page(&image, Some(dpi)) {
+        // White margins next to an edge that's known: more white is paper, not lid.
+        let known = used.iter().any(|&i| ends[i].iter().any(|e| e.margin));
+        if let Some(b) = (!known).then(|| crate::find_page(&image, Some(dpi))).flatten() {
             image = crate::cut_page(&image, &b);
             bare = crate::cut_page(&bare, &b);
         }
@@ -141,7 +144,7 @@ pub fn stitch(pieces: &[RgbImage], opt: &StitchOptions) -> Result<Stitched> {
         bare = turned(&bare, turns);
     }
     if opt.trim {
-        if let Some(place) = gap(&bare) {
+        if let Some(place) = gap(&bare, dpi) {
             notes.push(format!("None of the pieces cover {place}, so it's blank there. Scan that part too and stitch again to fill it."));
         }
     }
@@ -149,6 +152,131 @@ pub fn stitch(pieces: &[RgbImage], opt: &StitchOptions) -> Result<Stitched> {
         notes.push("The pieces don't line up perfectly; the sheet may not have been flat.".into());
     }
     Ok(Stitched { image, dpi, left_out, error_mm: (error / dpi as f64 * 25.4) as f32, notes })
+}
+
+/// Where the paper stops on a scan and the scanner's lid begins: a spot on
+/// the line, and which way is inward.
+struct End {
+    at: Pt,
+    inward: Pt,
+    /// The paper along it is bare and white.
+    margin: bool,
+}
+
+impl End {
+    fn inside(&self, p: Pt) -> f64 {
+        (p.0 - self.at.0) * self.inward.0 + (p.1 - self.at.1) * self.inward.1
+    }
+}
+
+/// The corners of the part of a scan that's paper.
+fn corners(w: f64, h: f64, ends: &[End]) -> Vec<Pt> {
+    let mut poly = vec![(0.0, 0.0), (w, 0.0), (w, h), (0.0, h)];
+    for e in ends {
+        let mut next = vec![];
+        for i in 0..poly.len() {
+            let (p, q) = (poly[i], poly[(i + 1) % poly.len()]);
+            let (a, b) = (e.inside(p), e.inside(q));
+            if a >= 0.0 {
+                next.push(p);
+            }
+            if (a >= 0.0) != (b >= 0.0) {
+                let t = a / (a - b);
+                next.push((p.0 + t * (q.0 - p.0), p.1 + t * (q.1 - p.1)));
+            }
+        }
+        poly = next;
+    }
+    poly
+}
+
+/// White paper that stops short of the end of the glass: past its edge there's
+/// only the lid, which the edge leaves in shadow. Only a side with a long
+/// straight step up to the paper, and nothing at all printed outside it, counts.
+fn paper_ends(scan: &RgbImage, dpi: f32) -> Vec<End> {
+    let f = (dpi / 50.0).max(1.0);
+    let small = image::imageops::thumbnail(scan, (scan.width() as f32 / f) as u32, (scan.height() as f32 / f) as u32);
+    let (w, h) = (small.width() as i32, small.height() as i32);
+    let mm = dpi / f / 25.4;
+    let grey: Vec<f32> = small.pixels().map(|p| p.0.iter().map(|&c| c as f32).sum::<f32>() / 3.0).collect();
+    let mut found = vec![];
+    for side in 0..4 {
+        let (along, deep) = if side % 2 == 0 { (h, w) } else { (w, h) };
+        // `d` in from that side, `s` along it.
+        let spot = |d: i32, s: i32| match side {
+            0 => (d, s),
+            1 => (s, d),
+            2 => (w - 1 - d, s),
+            _ => (s, h - 1 - d),
+        };
+        let get = |d: i32, s: i32| {
+            let (x, y) = spot(d.clamp(0, deep - 1), s);
+            grey[(y * w + x) as usize]
+        };
+        let (near, far) = ((0.8 * mm).round() as i32, (3.0 * mm).round() as i32);
+        let step = |d: i32, s: i32| {
+            let n = (far - near + 1) as f32;
+            (near..=far).map(|k| get(d + k, s) - get(d - k, s)).sum::<f32>() / n
+        };
+        let rows: Vec<Vec<f32>> = (0..along).step_by(3).map(|s| (0..deep).map(|d| step(d, s)).collect()).collect();
+        let mut best: Option<(f32, i32, f32)> = None;
+        for lean in -12..=12 {
+            let lean = (lean as f32 * 0.25).to_radians().tan();
+            for d in (3.0 * mm) as i32..deep * 9 / 10 {
+                let (mut sum, mut hits, mut n) = (0.0, 0, 0);
+                for (i, r) in rows.iter().enumerate() {
+                    let at = (d as f32 + lean * (i as f32 * 3.0 - along as f32 / 2.0)).round();
+                    if at >= 0.0 && (at as usize) < r.len() {
+                        let v = r[at as usize];
+                        n += 1;
+                        sum += v.clamp(-20.0, 20.0);
+                        hits += (v > 6.0) as usize;
+                    }
+                }
+                if n * 10 > rows.len() * 9 && hits * 10 > n * 8 && best.is_none_or(|b| sum > b.0) {
+                    best = Some((sum, d, lean));
+                }
+            }
+        }
+        let Some((_, d, lean)) = best else { continue };
+        // Nothing out there but smooth, colourless lid.
+        let (r, mut marks, mut tint, mut n) = ((1.5 * mm).round() as i32, 0, 0.0, 0);
+        for s in r..along - r {
+            let end = (d as f32 + lean * (s as f32 - along as f32 / 2.0) - 2.0 * mm) as i32 - r;
+            for q in r..end.min(deep - r) {
+                let v = get(q, s);
+                let round = [get(q - r, s), get(q + r, s), get(q, s - r), get(q, s + r)];
+                marks += (round.iter().all(|o| (o - v).abs() > 10.0)) as usize;
+                let (x, y) = spot(q, s);
+                let c = small.get_pixel(x as u32, y as u32).0;
+                tint += (c.iter().max().unwrap() - c.iter().min().unwrap()) as f32;
+                n += 1;
+            }
+        }
+        if marks as f32 > 1.5 * mm * mm || tint > 12.0 * n as f32 {
+            continue;
+        }
+        let white = (0..along)
+            .filter(|&s| {
+                let q = (d as f32 + lean * (s as f32 - along as f32 / 2.0) + 3.0 * mm) as i32;
+                (0..(2.0 * mm) as i32).all(|k| get(q + k, s) > 232.0)
+            })
+            .count();
+        let margin = white as i32 * 10 > along * 7;
+        let up = |(x, y): (f64, f64)| ((x + 0.5) * f as f64 - 0.5, (y + 0.5) * f as f64 - 0.5);
+        let (d, lean, mid) = (d as f64, lean as f64, along as f64 / 2.0);
+        let c = lean.atan().cos();
+        // Half a millimetre in, clear of the shadow line itself.
+        let d = d + 0.5 * mm as f64;
+        let (at, inward) = match side {
+            0 => ((d, mid), (c, -lean * c)),
+            1 => ((mid, d), (-lean * c, c)),
+            2 => ((w as f64 - 1.0 - d, mid), (-c, -lean * c)),
+            _ => ((mid, h as f64 - 1.0 - d), (-lean * c, -c)),
+        };
+        found.push(End { at: up(at), inward, margin });
+    }
+    found
 }
 
 /// Pieces rarely end in line, which leaves hairlines of nothing along the
@@ -177,12 +305,17 @@ fn without_slivers(bare: &RgbImage, most: u32) -> (u32, u32, u32, u32) {
 }
 
 /// Where the biggest uncovered part is, in words, if it's worth mentioning.
-fn gap(bare: &RgbImage) -> Option<String> {
+fn gap(bare: &RgbImage, dpi: f32) -> Option<String> {
     let (w, h) = bare.dimensions();
     let mut n = [[0usize; 3]; 3];
-    for (x, y, p) in bare.enumerate_pixels() {
-        if p[0] > 127 {
-            n[(y * 3 / h) as usize][(x * 3 / w) as usize] += 1;
+    // Whole 8 mm squares only: a sheet that leans a little leaves thin wedges.
+    let c = ((8.0 / 25.4 * dpi) as u32).max(1);
+    for y in 0..h / c {
+        for x in 0..w / c {
+            let empty = |i: u32, j: u32| bare.get_pixel(x * c + i * (c - 1) / 4, y * c + j * (c - 1) / 4)[0] > 127;
+            if (0..5).all(|i| (0..5).all(|j| empty(i, j))) {
+                n[(y * c * 3 / h) as usize][(x * c * 3 / w) as usize] += (c * c) as usize;
+            }
         }
     }
     let total: usize = n.iter().flatten().sum();
@@ -335,11 +468,11 @@ fn pick(i: &RgbImage, x: f64, y: f64) -> [f32; 3] {
 /// Paints the result. Detail comes from one piece at a time, with a hairline
 /// cross-fade; broad light and colour fade over a wide band, so no seam shows
 /// where one scan is a bit darker. Also returns a map of what no piece covers (white).
-fn paint(pieces: &[RgbImage], places: &[Place], used: &[usize], dpi: f32) -> (RgbImage, RgbImage) {
+fn paint(pieces: &[RgbImage], places: &[Place], used: &[usize], ends: &[Vec<End>], dpi: f32) -> (RgbImage, RgbImage) {
     let mut b = [f64::MAX, f64::MAX, f64::MIN, f64::MIN];
     for &i in used {
         let (w, h) = (pieces[i].width() as f64 - 1.0, pieces[i].height() as f64 - 1.0);
-        for p in [(0.0, 0.0), (w, 0.0), (0.0, h), (w, h)] {
+        for p in corners(w, h, &ends[i]) {
             let q = places[i].at(p);
             b = [b[0].min(q.0), b[1].min(q.1), b[2].max(q.0), b[3].max(q.1)];
         }
@@ -368,6 +501,7 @@ fn paint(pieces: &[RgbImage], places: &[Place], used: &[usize], dpi: f32) -> (Rg
                 let p = m.at((x as f64 + b[0], y as f64 + b[1]));
                 let (pw, ph) = (pieces[used[s]].width() as f64 - 1.0, pieces[used[s]].height() as f64 - 1.0);
                 let d = p.0.min(p.1).min(pw - p.0).min(ph - p.1) as f32 + 1.0;
+                let d = ends[used[s]].iter().fold(d, |d, e| d.min(e.inside(p) as f32));
                 if d > 0.0 {
                     here.push((s, p, d));
                     deepest = deepest.max(d);
