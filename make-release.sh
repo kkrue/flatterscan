@@ -44,5 +44,14 @@ if [ -n "$DRY" ]; then
     exit 0
 fi
 
-gh release create "$TAG" --repo "$REPO" --title "FlatterScan $VERSION" --notes "${NOTES:-FlatterScan $VERSION}" "$OUT/FlatterScan-mac.zip" "$OUT/FlatterScan-windows.exe" "$OUT/FlatterScan-Setup-$VERSION.exe" "$OUT/checksums.txt"
+# Goes above the notes, since the list of files doesn't explain itself.
+WHICH="**Which file do I need?**
+- **Windows:** \`FlatterScan-Setup-$VERSION.exe\`, the installer.
+- **Mac** (Apple chips): \`FlatterScan-mac.zip\`. Unzip it and drag FlatterScan into Applications.
+
+You can ignore the others. \`FlatterScan-windows.exe\` is the program without its installer, and \`checksums.txt\` is for checking downloads. FlatterScan uses them to update itself."
+
+gh release create "$TAG" --repo "$REPO" --title "FlatterScan $VERSION" --notes "$WHICH
+
+${NOTES:-FlatterScan $VERSION}" "$OUT/FlatterScan-mac.zip" "$OUT/FlatterScan-windows.exe" "$OUT/FlatterScan-Setup-$VERSION.exe" "$OUT/checksums.txt"
 echo "Released $TAG. Copies of FlatterScan will offer it the next time they start."
