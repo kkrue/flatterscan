@@ -17,6 +17,7 @@ Agreed order (Dec 22, 2026). Each step waits for a go-ahead.
 - [ ] Scanner window: 1200 x 1200 dpi on the Brother (not yet). Over eSCL it only offers 100 to 600, so this needs Brother's own protocol on TCP 54921
 - [x] Updates itself from GitHub releases (Dec 22, 2026)
 - [x] GitHub (Dec 22, 2026)
+- [ ] Linux: built and starts (x86_64, arm64; make-linux.sh, Dec 23, 2026). Still to do: real use on a Raspberry Pi, then README, make-release.sh and a release
 - [x] Plug into Recipe Box (Dec 22, 2026)
 - [ ] Plug into DocBox
 

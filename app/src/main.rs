@@ -31,6 +31,13 @@ fn main() {
         }
         return;
     }
+    if std::env::args().nth(1).as_deref() == Some("--scanners") {
+        match scanner::find() {
+            Ok(l) => l.iter().for_each(|s| println!("{}  {}", s.name, s.url)),
+            Err(e) => eprintln!("{e:#}"),
+        }
+        return;
+    }
     // One at a time: two would write over each other's list of scans.
     let _ = std::fs::create_dir_all(store::dir());
     let lock = std::fs::File::options().create(true).truncate(false).write(true).open(store::dir().join("lock"));
@@ -49,7 +56,7 @@ fn main() {
     if !free {
         let text = if lock.is_ok() { "FlatterScan is already running.".to_string() } else { format!("Couldn't use the folder {}.", store::dir().display()) };
         eprintln!("{text}");
-        let _ = rfd::MessageDialog::new().set_title("FlatterScan").set_description(text).show();
+        dialogs::with_runtime(|| rfd::MessageDialog::new().set_title("FlatterScan").set_description(text).show());
         return;
     }
     let icon = image::load_from_memory(include_bytes!("../packaging/icon-1024.png")).map(|i| i.thumbnail(512, 512).into_rgba8());

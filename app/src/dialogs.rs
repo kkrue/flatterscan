@@ -7,7 +7,7 @@
 
 /// Run `f` on the main thread, outside the window's event handling.
 #[cfg(target_os = "macos")]
-pub fn after_frame(f: impl FnOnce() + 'static) {
+pub fn after_frame(f: impl FnOnce() + Send + 'static) {
     use objc2_core_foundation::{kCFRunLoopDefaultMode, CFRunLoop};
     let Some(main) = CFRunLoop::main() else { return };
     let f = std::cell::Cell::new(Some(f));
@@ -22,8 +22,27 @@ pub fn after_frame(f: impl FnOnce() + 'static) {
     main.wake_up();
 }
 
+/// On Linux another program shows them and is asked over D-Bus, which can
+/// happen on any thread but needs an async runtime running beside it.
+#[cfg(target_os = "linux")]
+pub fn with_runtime<T>(f: impl FnOnce() -> T) -> T {
+    let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build();
+    let _on = rt.as_ref().ok().map(|r| r.enter());
+    f()
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn with_runtime<T>(f: impl FnOnce() -> T) -> T {
+    f()
+}
+
+#[cfg(target_os = "linux")]
+pub fn after_frame(f: impl FnOnce() + Send + 'static) {
+    std::thread::spawn(|| with_runtime(f));
+}
+
 /// Elsewhere dialogs can open right away.
-#[cfg(not(target_os = "macos"))]
-pub fn after_frame(f: impl FnOnce() + 'static) {
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+pub fn after_frame(f: impl FnOnce() + Send + 'static) {
     f();
 }

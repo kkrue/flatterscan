@@ -422,6 +422,8 @@ impl Work {
                 d = d.set_directory("/Applications").add_filter("Apps", &["app"]);
             } else if cfg!(windows) {
                 d = d.add_filter("Programs", &["exe"]);
+            } else {
+                d = d.set_directory("/usr/bin");
             }
             if let Some(p) = d.pick_file() {
                 let _ = tx.send(Msg::Editor(p));

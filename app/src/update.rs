@@ -3,12 +3,12 @@
 //! Each release (tag v0.2.0) carries:
 //!   FlatterScan-mac.zip        the Mac app (zipped with ditto)
 //!   FlatterScan-windows.exe    the Windows program on its own
+//!   FlatterScan-linux-x86_64.tar.gz, FlatterScan-linux-arm64.tar.gz
 //!   checksums.txt             SHA-256 of each file ("<hex>  <name>" lines)
 //! The app compares the latest release with its own version, asks once, and
 //! then downloads, checks the fingerprint, swaps itself and restarts. No
 //! installer is run. See make-release.sh for publishing.
 
-#[cfg_attr(not(any(target_os = "macos", windows)), allow(unused_imports))]
 use anyhow::{anyhow, bail, Context, Result};
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
@@ -33,6 +33,10 @@ fn asset_name() -> Option<&'static str> {
         Some("FlatterScan-mac.zip")
     } else if cfg!(windows) {
         Some("FlatterScan-windows.exe")
+    } else if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+        Some("FlatterScan-linux-x86_64.tar.gz")
+    } else if cfg!(all(target_os = "linux", target_arch = "aarch64")) {
+        Some("FlatterScan-linux-arm64.tar.gz")
     } else {
         None
     }
@@ -45,7 +49,7 @@ pub fn enabled() -> bool {
     if asset_name().is_none() || std::env::var_os("FLATTERSCAN_NO_UPDATE").is_some() {
         return false;
     }
-    let exe = std::env::current_exe().unwrap_or_default();
+    let exe = program();
     !exe.components().any(|c| c.as_os_str() == "target")
 }
 
@@ -133,9 +137,14 @@ pub async fn install(rel: &Release) -> Result<()> {
 /// Remove what an earlier update left behind (Windows keeps the old program
 /// until the next start, since a running program can't be deleted).
 pub fn clean_up() {
-    if let Ok(exe) = std::env::current_exe() {
-        let _ = std::fs::remove_file(old_path(&exe));
-    }
+    let _ = std::fs::remove_file(old_path(&program()));
+}
+
+/// This program's own file. Looked up once, at the start: on Linux the answer
+/// changes once an update has taken its place.
+pub fn program() -> PathBuf {
+    static AT: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    AT.get_or_init(|| std::env::current_exe().unwrap_or_default()).clone()
 }
 
 fn old_path(exe: &Path) -> PathBuf {
@@ -144,7 +153,7 @@ fn old_path(exe: &Path) -> PathBuf {
 
 #[cfg(target_os = "windows")]
 fn replace_self(bytes: &[u8]) -> Result<()> {
-    let exe = std::env::current_exe()?;
+    let exe = program();
     let old = old_path(&exe);
     let _ = std::fs::remove_file(&old);
     // A running program can be renamed, though not overwritten.
@@ -161,7 +170,7 @@ fn replace_self(bytes: &[u8]) -> Result<()> {
 #[cfg(target_os = "macos")]
 fn replace_self(bytes: &[u8]) -> Result<()> {
     // .../FlatterScan.app/Contents/MacOS/flatterscan-app → .../FlatterScan.app
-    let exe = std::env::current_exe()?;
+    let exe = program();
     let bundle = exe
         .ancestors()
         .find(|p| p.extension().is_some_and(|e| e == "app"))
@@ -192,7 +201,30 @@ fn replace_self(bytes: &[u8]) -> Result<()> {
     Ok(())
 }
 
-#[cfg(not(any(target_os = "macos", windows)))]
+#[cfg(target_os = "linux")]
+fn replace_self(bytes: &[u8]) -> Result<()> {
+    let exe = program();
+    let parent = exe.parent().ok_or_else(|| anyhow!("no folder above the program"))?;
+    // Unpack beside the program (same disk, so the swap is a quick rename).
+    let work = parent.join(".FlatterScan update");
+    let _ = std::fs::remove_dir_all(&work);
+    std::fs::create_dir_all(&work).with_context(|| format!("can't write in {}", parent.display()))?;
+    let done = (|| {
+        let pack = work.join("update.tar.gz");
+        std::fs::write(&pack, bytes)?;
+        let ok = std::process::Command::new("tar").arg("-xzf").arg(&pack).arg("-C").arg(&work).status().context("couldn't run tar")?.success();
+        let new = work.join("FlatterScan/flatterscan-app");
+        if !ok || !new.is_file() {
+            bail!("the download didn't contain FlatterScan");
+        }
+        // The running copy keeps its old file until it closes.
+        std::fs::rename(&new, &exe).context("couldn't put the new version in place")
+    })();
+    let _ = std::fs::remove_dir_all(&work);
+    done
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
 fn replace_self(_bytes: &[u8]) -> Result<()> {
     bail!("updates aren't available for this system")
 }

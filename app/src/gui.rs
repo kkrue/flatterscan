@@ -906,7 +906,7 @@ impl App {
             self.restart = false;
             self.keep();
             // The new copy waits for this one to close.
-            match std::env::current_exe().and_then(|exe| std::process::Command::new(exe).env("FLATTERSCAN_RESTART", "1").spawn()) {
+            match std::process::Command::new(update::program()).env("FLATTERSCAN_RESTART", "1").spawn() {
                 Ok(_) => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
                 Err(_) => {
                     (self.newer, self.updating) = (None, false);
@@ -1016,7 +1016,8 @@ impl App {
                             }
                         }
                         if self.ses.sheets.is_empty() && !self.scanning && self.adding == 0 {
-                            look::soft(ui, if cfg!(windows) { "Scans line up here. Pictures can be dropped in from File Explorer too." } else { "Scans line up here. Pictures can be dropped in from the Finder too." });
+                            let from = if cfg!(target_os = "macos") { "the Finder" } else if cfg!(windows) { "File Explorer" } else { "a folder" };
+                            look::soft(ui, &format!("Scans line up here. Pictures can be dropped in from {from} too."));
                         }
                     });
                 });
@@ -1288,6 +1289,9 @@ fn usual_editor() -> PathBuf {
         let dir = |v: &str| std::env::var_os(v).map(PathBuf::from);
         let places = [dir("LOCALAPPDATA").map(|d| d.join("Programs")), dir("LOCALAPPDATA"), dir("ProgramFiles")];
         at = places.into_iter().flatten().flat_map(|d| [d.join("PhotoCraft").join("PhotoCraft.exe"), d.join("ArtCraft").join("PhotoCraft.exe")]).collect();
+    }
+    if cfg!(target_os = "linux") {
+        at = ["/usr/bin/gimp", "/usr/bin/krita"].map(PathBuf::from).to_vec();
     }
     at.into_iter().find(|p| p.exists()).unwrap_or_default()
 }
