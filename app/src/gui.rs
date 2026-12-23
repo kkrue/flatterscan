@@ -66,8 +66,6 @@ pub struct App {
     /// The long job going on, if any.
     busy: Option<&'static str>,
     saving: bool,
-    /// The files being saved: anything added meanwhile stays in the row.
-    going: Vec<String>,
 
     options: bool,
     settings: bool,
@@ -111,6 +109,8 @@ enum Icon {
     Right,
     Mirror,
     Magnifier,
+    Undo,
+    Redo,
 }
 
 /// A square button with a drawn picture on it, all in one style.
@@ -135,6 +135,20 @@ fn icon(ui: &mut egui::Ui, what: Icon, on: bool, tip: &str) -> bool {
             p.add(egui::Shape::closed_line(vec![at(-3.0, -8.0), at(-3.0, 8.0), at(-11.0, 8.0)], line));
             p.add(egui::Shape::convex_polygon(vec![at(3.0, -8.0), at(3.0, 8.0), at(11.0, 8.0)], v.text_color(), line));
             p.extend(egui::Shape::dashed_line(&[at(0.0, -12.0), at(0.0, 12.0)], Stroke::new(1.0_f32, v.text_color()), 3.0, 2.5));
+        }
+        Icon::Undo | Icon::Redo => {
+            // An arrow that turns back on itself.
+            let m = if what == Icon::Undo { 1.0 } else { -1.0 };
+            let line = Stroke::new(2.8_f32, v.text_color());
+            let bend = (0..=16).map(|i| (-90.0 + i as f32 * 11.25f32).to_radians()).map(|a| at(m * (3.5 + 6.0 * a.cos()), 1.5 + 6.0 * a.sin()));
+            let shaft: Vec<egui::Pos2> = [at(m * -10.0, -4.5)].into_iter().chain(bend).chain([at(m * -2.0, 7.5)]).collect();
+            let head = vec![at(m * -4.5, -10.0), at(m * -10.0, -4.5), at(m * -4.5, 1.0)];
+            // Round ends.
+            for q in [shaft[shaft.len() - 1], head[0], head[1], head[2]] {
+                p.circle_filled(q, 1.4, v.text_color());
+            }
+            p.add(egui::Shape::line(shaft, line));
+            p.add(egui::Shape::line(head, line));
         }
         Icon::Magnifier => {
             p.circle_stroke(at(-2.5, -2.5), 7.0, line);
@@ -192,7 +206,6 @@ impl App {
             fresh: vec![],
             busy: None,
             saving: false,
-            going: vec![],
             options: false,
             settings: false,
             note: None,
@@ -512,16 +525,11 @@ impl App {
                 match r {
                     Ok((files, next)) => {
                         self.set.number = next;
-                        let (all, rest): (Vec<Sheet>, Vec<Sheet>) = std::mem::take(&mut self.ses.sheets).into_iter().partition(|s| self.going.contains(&s.file));
-                        self.ses.sheets = rest;
-                        let n = all.len();
-                        let made: Vec<String> = self.ses.sheets.iter().map(|s| s.file.clone()).collect();
-                        self.ses.sources.retain(|o| o.made.iter().any(|f| made.contains(f)));
-                        (self.pick, self.large) = (0, None);
+                        // The row stays, to be saved again another way. The next Scan clears it.
                         let name = |p: &Path| p.file_name().unwrap_or_default().to_string_lossy().into_owned();
                         self.say(
                             match files.as_slice() {
-                                [one] if n > 1 => format!("Saved {} ({})", name(one), count(n, "page")),
+                                [one] if self.set.format == Format::Pdf => format!("Saved {} ({})", name(one), count(self.ses.sheets.len(), "page")),
                                 [one] => format!("Saved {}", name(one)),
                                 _ => format!("Saved {} to {}", name(&files[0]), name(files.last().unwrap())),
                             },
@@ -777,7 +785,6 @@ impl App {
         let ok = n > 0 && self.idle() && !self.taking;
         if main_button(ui, ok, &label, wide, 38.0) {
             self.saving = true;
-            self.going = self.ses.sheets.iter().map(|s| s.file.clone()).collect();
             self.work.save(self.ses.sheets.clone(), self.set.folder.clone(), self.set.prefix.clone(), self.set.number, self.set.format);
         }
     }
@@ -953,11 +960,13 @@ impl App {
             ui.vertical(|ui| {
                 ui.add_space(6.0);
                 let free = self.idle() && !self.taking;
-                for (name, back, any) in [("Undo", true, !self.ses.undo.is_empty()), ("Redo", false, !self.ses.redo.is_empty())] {
-                    if ui.add_enabled(free && any, egui::Button::new(name).min_size(Vec2::new(80.0, 30.0))).clicked() {
-                        self.step(back);
+                ui.horizontal(|ui| {
+                    for (what, tip, back, any) in [(Icon::Undo, "Undo", true, !self.ses.undo.is_empty()), (Icon::Redo, "Redo", false, !self.ses.redo.is_empty())] {
+                        if ui.add_enabled_ui(free && any, |ui| icon(ui, what, false, tip)).inner {
+                            self.step(back);
+                        }
                     }
-                }
+                });
             });
         });
         if !ctx.input(|i| i.pointer.any_down()) {
