@@ -60,10 +60,15 @@ pub fn split_photos(scan: &RgbImage, opt: &SplitOptions) -> Vec<Photo> {
     let dpi = opt.dpi.unwrap_or((scan.width().max(scan.height()) as f32 / 11.0).clamp(75.0, 1200.0));
     // The darkest colour channel: the lid is white in all three, tints aren't.
     let m = GrayImage::from_fn(scan.width(), scan.height(), |x, y| Luma([*scan.get_pixel(x, y).0.iter().min().unwrap()]));
+    // A lid that's gray in places is blotchy too: ask for more of a difference there.
+    let (m, slack) = match even_lid(&m, dpi as f64) {
+        Some(e) => (e, UNEVEN),
+        None => (m, 4.5),
+    };
     let f = (dpi / 100.0).max(1.0);
     let small = Gray::shrunk_gray(&m, f);
     let lid = lid_level(&small);
-    let limit = lid - 4.5;
+    let limit = lid - slack;
     let blobs = blobs(&small, limit, opt.smallest_in * dpi / f);
     let px = Raster::from_rgb(scan);
     let mut out: Vec<Photo> = blobs
@@ -100,6 +105,63 @@ pub(crate) fn lid_level(g: &Gray) -> f32 {
     g.px.iter().for_each(|v| n[v.round() as usize] += 1);
     let near = |i: usize| (i.saturating_sub(1)..=(i + 1).min(255)).map(|j| n[j]).sum::<u32>();
     (200..256).max_by_key(|&i| (near(i), i)).unwrap_or(255) as f32
+}
+
+/// How much darker than an uneven lid something has to be.
+pub(crate) const UNEVEN: f32 = 14.0;
+
+/// Some lids look gray toward the ends of the glass, where less light falls (up
+/// to about 25 mm in on an Epson V300). That gray is part of the lid: lift it to
+/// the level of the rest. Only what fades in gradually, along (nearly) the
+/// whole of a side, counts; an edge of paper is a step. `None` if the lid is even.
+pub(crate) fn even_lid(m: &GrayImage, dpi: f64) -> Option<GrayImage> {
+    let f = (dpi / 100.0).max(1.0);
+    let g = Gray::shrunk_gray(m, f as f32);
+    let lid = lid_level(&g);
+    let mm = dpi / f / 25.4;
+    let deep = (25.0 * mm) as usize;
+    if g.w < 3 * deep || g.h < 3 * deep {
+        return None;
+    }
+    let (w, h) = (m.width() as usize, m.height() as usize);
+    // How much to lift each column and each row by.
+    let (mut across, mut down) = (vec![1f32; w], vec![1f32; h]);
+    for side in 0..4 {
+        let (along, get): (usize, Box<dyn Fn(usize, usize) -> f32>) = match side {
+            0 => (g.h, Box::new(|d, s| g.px[s * g.w + d])),
+            1 => (g.w, Box::new(|d, s| g.px[d * g.w + s])),
+            2 => (g.h, Box::new(|d, s| g.px[s * g.w + g.w - 1 - d])),
+            _ => (g.w, Box::new(|d, s| g.px[(g.h - 1 - d) * g.w + s])),
+        };
+        // The lid is the lightest thing there, bar a little noise. Look further up if photos cover most of the side.
+        let half = (0.5 * mm).round().max(1.0) as usize;
+        let rim = (1.5 * mm).ceil() as usize;
+        let shade = [80, 92].into_iter().find_map(|part| {
+            let mut shade: Vec<f32> = (0..deep)
+                .map(|d| {
+                    let mut v: Vec<f32> = (0..along).map(|s| get(d, s)).collect();
+                    *v.select_nth_unstable_by(along * part / 100, f32::total_cmp).1
+                })
+                .collect();
+            // From the inside out it can only get darker.
+            for d in (0..deep - 1).rev() {
+                shade[d] = shade[d].min(shade[d + 1]);
+            }
+            let gradual = (rim..deep - half).all(|d| shade[d + half] - shade[d] <= 3.0);
+            (shade[deep - 1] >= lid - 3.0 && shade[rim] <= lid - 2.0 && shade[rim] >= lid - 60.0 && gradual).then_some(shade)
+        });
+        let Some(shade) = shade else { continue };
+        let lift = if side % 2 == 0 { &mut across } else { &mut down };
+        let n = lift.len();
+        for i in 0..n.min((deep as f64 * f) as usize) {
+            let at = (((i as f64 + 0.5) / f - 0.5).max(0.0)).min(deep as f64 - 1.001);
+            let (a, t) = (at as usize, at.fract() as f32);
+            let v = shade[a] * (1.0 - t) + shade[a + 1] * t;
+            let k = if side < 2 { i } else { n - 1 - i };
+            lift[k] = lift[k].max(lid / v.max(1.0));
+        }
+    }
+    across.iter().chain(&down).any(|&v| v > 1.0).then(|| GrayImage::from_fn(w as u32, h as u32, |x, y| Luma([(m.get_pixel(x, y)[0] as f32 * across[x as usize] * down[y as usize]).round().min(255.0) as u8])))
 }
 
 /// Rough boxes around whatever isn't lid, one per photo, and how full each is.

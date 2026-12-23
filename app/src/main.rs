@@ -32,7 +32,7 @@ fn main() {
         return;
     }
     if std::env::args().nth(1).as_deref() == Some("--scanners") {
-        match scanner::find() {
+        match scanner::find(true) {
             Ok(l) => l.iter().for_each(|s| println!("{}  {}", s.name, s.url)),
             Err(e) => eprintln!("{e:#}"),
         }

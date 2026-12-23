@@ -2,9 +2,12 @@
 //! its crop box, and its tools beside it. Bottom: every scan so far.
 
 use eframe::egui::{self, Color32, RichText, Sense, Stroke, Vec2};
+use flatterscan::PageBox;
 use image::RgbImage;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crate::crop::CropView;
@@ -35,6 +38,8 @@ struct Large {
     lens: Option<egui::TextureHandle>,
     /// The texture, and the whitening and crop it was made with.
     made: Option<(Sheet, egui::TextureHandle)>,
+    /// What the view centers on: what was scanned, not the glass around it.
+    focus: Option<PageBox>,
 }
 
 pub struct App {
@@ -58,9 +63,13 @@ pub struct App {
     caps: Option<Caps>,
     looking: bool,
     trouble: Option<String>,
+    /// How many times in a row each scanner in the list didn't answer.
+    missed: HashMap<String, u32>,
     /// When a delayed scan starts.
     start: Option<Instant>,
     scanning: bool,
+    /// Set to cancel the scan going on.
+    stop: Arc<AtomicBool>,
     adding: usize,
     /// New scans that Flatten, Split or Stitch hasn't seen yet.
     fresh: Vec<String>,
@@ -192,6 +201,7 @@ impl App {
         }
         let work = Work::new(cc.egui_ctx.clone());
         work.find(set.address.clone());
+        work.watch();
         if update::enabled() && set.update_later <= seconds() {
             work.look_for_update();
         }
@@ -214,8 +224,10 @@ impl App {
             caps: None,
             looking: true,
             trouble: None,
+            missed: HashMap::new(),
             start: None,
             scanning: false,
+            stop: Arc::default(),
             adding: 0,
             fresh: vec![],
             busy: None,
@@ -319,6 +331,45 @@ impl App {
         self.work.check(self.list[self.at].url.clone());
     }
 
+    /// What answers now: scanners come and go as they're switched on and off.
+    fn seen(&mut self, now: Vec<Scanner>) {
+        // One typed in by hand is the one to use. And nothing changes in the middle of something.
+        if !self.set.address.trim().is_empty() || !self.idle() || (self.looking && self.list.is_empty()) {
+            return;
+        }
+        let using = self.list.get(self.at).map(|s| s.url.clone());
+        let mut list = std::mem::take(&mut self.list);
+        // An answer can get lost, so it takes a few to call one gone.
+        list.retain(|s| {
+            let n = self.missed.entry(s.url.clone()).or_default();
+            *n = if now.contains(s) { 0 } else { *n + 1 };
+            *n < 3
+        });
+        let new: Vec<Scanner> = now.into_iter().filter(|s| !list.contains(s)).collect();
+        // The one chosen last time, switched on late.
+        let back = new.iter().find(|s| s.name == self.set.scanner).map(|s| s.url.clone());
+        list.extend(new);
+        self.list = list;
+        let at = |url: &Option<String>| self.list.iter().position(|s| Some(&s.url) == url.as_ref());
+        match at(&back).or(at(&using)) {
+            Some(i) if using.as_ref() == Some(&self.list[i].url) => {
+                self.at = i;
+                if self.trouble.is_some() {
+                    // Perhaps it's awake by now.
+                    self.work.check(self.list[i].url.clone());
+                }
+            }
+            _ if self.list.is_empty() => {
+                (self.at, self.caps) = (0, None);
+                self.trouble = Some("No scanner found. Is it on, and on the same network?".into());
+            }
+            i => {
+                self.at = i.unwrap_or(0);
+                self.check();
+            }
+        }
+    }
+
     /// Scan starts a new row; Add Page goes on with this one.
     fn begin(&mut self, add: bool) {
         if !add && !self.ses.sheets.is_empty() {
@@ -337,8 +388,9 @@ impl App {
         self.start = None;
         let (Some(caps), Some(s)) = (self.caps.clone(), self.list.get(self.at)) else { return };
         self.scanning = true;
+        self.stop = Arc::default();
         let o = Opts { dpi: self.set.dpi, color: self.set.color, area: self.set.area((caps.max_w, caps.max_h)) };
-        self.work.scan(s.url.clone(), caps, o, self.auto(), self.set.white, self.set.level);
+        self.work.scan(s.url.clone(), caps, o, self.auto(), self.set.white, self.set.level, self.stop.clone());
     }
 
     /// A new scan or picture goes at the end of the row.
@@ -473,15 +525,22 @@ impl App {
                 self.list = l;
                 self.check();
             }
-            Msg::Scanners(Err(e)) | Msg::Ready(Err(e)) => {
+            Msg::Seen(l) => self.seen(l),
+            // About one that isn't chosen any more.
+            Msg::Ready(url, _) if self.list.get(self.at).is_none_or(|s| s.url != url) => {}
+            Msg::Scanners(Err(e)) | Msg::Ready(_, Err(e)) => {
                 self.looking = false;
                 self.trouble = Some(format!("{e:#}"));
             }
-            Msg::Ready(Ok(c)) => {
-                self.looking = false;
+            Msg::Ready(_, Ok(c)) => {
+                (self.looking, self.trouble) = (false, None);
                 // The nearest resolution it has.
                 self.set.dpi = c.dpis.iter().copied().min_by_key(|d| d.abs_diff(self.set.dpi)).unwrap_or(self.set.dpi);
                 self.caps = Some(c);
+            }
+            Msg::Cancelled => {
+                self.scanning = false;
+                self.call_off();
             }
             Msg::Scanned(r) => {
                 self.scanning = false;
@@ -538,6 +597,9 @@ impl App {
             Msg::Edges(f, b) => match (b, self.ses.sheets.iter_mut().find(|s| s.file == f)) {
                 (Some(b), Some(s)) => {
                     s.area = Some(b);
+                    if let Some(l) = self.large.as_mut().filter(|l| l.file == f) {
+                        l.focus = Some(b);
+                    }
                     self.keep();
                 }
                 (None, Some(_)) => self.say("Couldn't tell where the edges are. Drag a box around it.", true),
@@ -738,9 +800,14 @@ impl App {
             if main_button(ui, true, &format!("Cancel ({left})"), wide, 42.0) {
                 self.call_off();
             }
+        } else if self.scanning {
+            let stopping = self.stop.load(Ordering::Relaxed);
+            if main_button(ui, !stopping, if stopping { "Stopping…" } else { "Cancel" }, wide, 42.0) {
+                self.stop.store(true, Ordering::Relaxed);
+            }
         } else {
             let ready = self.caps.is_some() && self.idle();
-            if main_button(ui, ready, if self.scanning { "Scanning…" } else { "Scan" }, wide, 42.0) {
+            if main_button(ui, ready, "Scan", wide, 42.0) {
                 self.begin(false);
             }
         }
@@ -1108,6 +1175,7 @@ let app = if self.set.editor.exists() { self.set.editor.file_stem().unwrap_or_de
         if icon(&mut strip, Icon::Magnifier, self.set.magnify, "Magnifier: every pixel of the scan where you point") {
             self.set.magnify = !self.set.magnify;
         }
+        let turned = (s.turn, s.mirror) != (before.turn, before.mirror);
         if whole {
             s.area = None;
         }
@@ -1116,7 +1184,7 @@ let app = if self.set.editor.exists() { self.set.editor.file_stem().unwrap_or_de
         if self.large.as_ref().is_none_or(|l| l.file != s.file) {
             self.work.large(s.file.clone(), s.dpi, s.smooth);
             self.crop = CropView::default();
-            self.large = Some(Large { file: s.file.clone(), base: None, full: None, smooth: s.smooth, paper: None, lens: None, made: None });
+            self.large = Some(Large { focus: s.area, file: s.file.clone(), base: None, full: None, smooth: s.smooth, paper: None, lens: None, made: None });
         }
         if let Some(l) = self.large.as_mut().filter(|l| l.smooth != s.smooth) {
             // The old picture stays up until the other is ready.
@@ -1124,6 +1192,9 @@ let app = if self.set.editor.exists() { self.set.editor.file_stem().unwrap_or_de
             self.work.large(s.file.clone(), s.dpi, s.smooth);
         }
         let l = self.large.as_mut().unwrap();
+        if turned {
+            l.focus = s.area;
+        }
         let down = ui.input(|i| i.pointer.any_down());
         if let Some(base) = &l.base {
             // Turning and cropping don't change this picture, unless it's whitened by what's in the box.
@@ -1135,7 +1206,7 @@ let app = if self.set.editor.exists() { self.set.editor.file_stem().unwrap_or_de
         let mut view = part(ui, page);
         match &l.made {
             Some((_, t)) if page.width() > 60.0 && page.height() > 60.0 => {
-                self.crop.show(&mut view, page.size(), t, s.size, (s.turn, s.mirror), s.dpi as f64, &mut s.area);
+                self.crop.show(&mut view, page.size(), t, s.size, (s.turn, s.mirror), s.dpi as f64, l.focus, &mut s.area);
             }
             _ => {
                 view.centered_and_justified(|ui| ui.spinner());
@@ -1145,7 +1216,7 @@ let app = if self.set.editor.exists() { self.set.editor.file_stem().unwrap_or_de
         // Bottom: its size, and what's going on.
         let mut foot = part(ui, foot);
         foot.vertical_centered(|ui| {
-            if let Some(b) = self.busy {
+            if let Some(b) = self.busy.or(self.scanning.then_some("Scanning…")) {
                 ui.horizontal(|ui| {
                     ui.add_space((ui.available_width() - 110.0).max(0.0) / 2.0);
                     ui.add(egui::Spinner::new().size(14.0));
@@ -1172,9 +1243,14 @@ let app = if self.set.editor.exists() { self.set.editor.file_stem().unwrap_or_de
     }
 
     fn keys(&mut self, ctx: &egui::Context) {
-        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) && self.start.is_some() {
-            self.call_off();
-            return;
+        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) && !self.options && !self.settings {
+            if self.start.is_some() {
+                self.call_off();
+                return;
+            }
+            if self.scanning {
+                self.stop.store(true, Ordering::Relaxed);
+            }
         }
         if ctx.wants_keyboard_input() {
             return;

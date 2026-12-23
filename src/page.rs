@@ -6,7 +6,7 @@
 //! along some of its sides. Either way, nothing but blank glass may end up
 //! outside the box: with any doubt there is no box, and the page stays whole.
 use crate::raster::{Gray, Raster};
-use crate::split::{flood, lid_level, settle, Frame, Piece, Pt};
+use crate::split::{even_lid, flood, lid_level, settle, Frame, Piece, Pt, UNEVEN};
 use image::{GrayImage, Luma, RgbImage};
 use rayon::prelude::*;
 
@@ -60,42 +60,58 @@ impl From<&Frame> for PageBox {
 pub fn find_page(scan: &RgbImage, dpi: Option<f32>) -> Option<PageBox> {
     let dpi = dpi.unwrap_or((scan.width().max(scan.height()) as f32 / 11.0).clamp(75.0, 1200.0)) as f64;
     let m = GrayImage::from_fn(scan.width(), scan.height(), |x, y| Luma([*scan.get_pixel(x, y).0.iter().min().unwrap()]));
-    let f = (dpi / 100.0).max(1.0);
-    let g = Gray::shrunk_gray(&m, f as f32);
-    if g.w < 60 || g.h < 60 {
-        return None;
-    }
-    let mm = dpi / f / 25.4;
-    let lid = lid_level(&g);
-    let up = |p: Pt| ((p.0 + 0.5) * f - 0.5, (p.1 + 0.5) * f - 0.5);
-    let big = |b: PageBox| {
-        let (x, y) = up((b.x, b.y));
-        PageBox { x, y, w: b.w * f, h: b.h * f, angle: b.angle }
-    };
-    let found = solid(&g, lid, mm)
-        .map(|(fr, flush)| {
-            // Onto the real edge at full size; sides at the end of the glass stay there.
-            let b = big(PageBox::from(&fr));
-            let mut s = settle(&m, b.frame(), lid - 4.5, dpi);
-            for k in (0..4).filter(|&k| flush[k]) {
-                s.reach[k] = s.reach[k].max(b.frame().reach[k]);
-            }
-            PageBox::from(&s)
-        })
-        .filter(|b| blank_outside(&g, lid, mm, b, f))
-        .or_else(|| faint(&g, lid, mm).map(big).filter(|b| blank_outside(&g, lid, mm, b, f)))?;
-    let mut b = found;
+    let (w, h) = (scan.width() as f64, scan.height() as f64);
+    let worth = |b: PageBox| worth_it(b, w, h, dpi);
+    search(&m, dpi, 4.5).and_then(worth).or_else(|| {
+        // Perhaps the lid is gray in places. Then only something that stands out will do, with plenty of glass around it.
+        let e = even_lid(&m, dpi)?;
+        let some = |b: &PageBox| b.w * b.h < 0.8 * w * h;
+        search(&e, dpi, 4.5).and_then(worth).filter(some).or_else(|| search(&e, dpi, UNEVEN as f64).and_then(worth).filter(some))
+    })
+}
+
+/// Some side must lose at least 3 mm, or the sheet be visibly crooked.
+fn worth_it(mut b: PageBox, w: f64, h: f64, dpi: f64) -> Option<PageBox> {
     if b.angle.abs() < 0.15f64.to_radians() {
         b.angle = 0.0;
     }
-    // Worth it? Some side must lose at least 3 mm, or the sheet be visibly crooked.
-    let (w, h, three) = (scan.width() as f64, scan.height() as f64, 3.0 / 25.4 * dpi);
+    let three = 3.0 / 25.4 * dpi;
     let c = b.corners();
     let lo = |i: fn(&Pt) -> f64| c.iter().map(i).fold(f64::MAX, f64::min);
     let hi = |i: fn(&Pt) -> f64| c.iter().map(i).fold(f64::MIN, f64::max);
     let trims = lo(|p| p.0).max(lo(|p| p.1)).max(w - hi(|p| p.0)).max(h - hi(|p| p.1)) > three;
     let sane = b.w.min(b.h) > 15.0 / 25.4 * dpi;
     (sane && (trims || b.angle.abs() > 0.5f64.to_radians())).then_some(b)
+}
+
+/// `slack`: how much darker than the lid counts as something.
+fn search(m: &GrayImage, dpi: f64, slack: f64) -> Option<PageBox> {
+    let f = (dpi / 100.0).max(1.0);
+    let g = Gray::shrunk_gray(m, f as f32);
+    if g.w < 60 || g.h < 60 {
+        return None;
+    }
+    let mm = dpi / f / 25.4;
+    let lid = lid_level(&g);
+    let limit = lid - slack as f32;
+    let up = |p: Pt| ((p.0 + 0.5) * f - 0.5, (p.1 + 0.5) * f - 0.5);
+    let big = |b: PageBox| {
+        let (x, y) = up((b.x, b.y));
+        PageBox { x, y, w: b.w * f, h: b.h * f, angle: b.angle }
+    };
+    let blank = |b: &PageBox| blank_outside(&g, limit - 1.5, mm, b, f, slack > 4.5);
+    solid(&g, limit, mm)
+        .map(|(fr, flush)| {
+            // Onto the real edge at full size; sides at the end of the glass stay there.
+            let b = big(PageBox::from(&fr));
+            let mut s = settle(m, b.frame(), limit, dpi);
+            for k in (0..4).filter(|&k| flush[k]) {
+                s.reach[k] = s.reach[k].max(b.frame().reach[k]);
+            }
+            PageBox::from(&s)
+        })
+        .filter(blank)
+        .or_else(|| faint(&g, lid, mm).map(big).filter(blank))
 }
 
 /// The scan inside the box, straightened. Whatever lies off the glass is white.
@@ -123,11 +139,11 @@ pub fn cut_page(scan: &RgbImage, b: &PageBox) -> RgbImage {
 
 /// Paper that isn't lid-white: one solid shape, or several (then a level box
 /// around them all). Also says which sides are at the end of the glass.
-fn solid(g: &Gray, lid: f32, mm: f64) -> Option<(Frame, [bool; 4])> {
+fn solid(g: &Gray, limit: f32, mm: f64) -> Option<(Frame, [bool; 4])> {
     let (w, h) = (g.w, g.h);
     // Anything thinner than about 2 mm (shadows, lines, the rim of the glass) doesn't count.
     let r = (0.9 * mm).round().max(1.0) as usize;
-    let mut mask = Gray { w, h, px: g.px.iter().map(|&v| if v < lid - 4.5 { 1.0 } else { 0.0 }).collect() };
+    let mut mask = Gray { w, h, px: g.px.iter().map(|&v| if v < limit { 1.0 } else { 0.0 }).collect() };
     fill_holes(&mut mask, (4.0 * mm * mm) as usize);
     let mut on: Vec<bool> = mask.box_blur(r).px.iter().map(|&v| v > 0.97).collect();
     let parts: Vec<Piece> = flood(&mut on, w).into_iter().map(|p| Piece::new(p, r)).filter(|p| p.narrow() as f64 > 15.0 * mm).collect();
@@ -204,7 +220,7 @@ fn faint(g: &Gray, lid: f32, mm: f64) -> Option<PageBox> {
                 let (p, far) = (spot(k, e), 4.0 * (w + h));
                 let mut fr = Frame { mid: p, angle: tilt(k, e), reach: [far; 4] };
                 fr.reach[k] = 0.0;
-                blank_outside(g, lid, mm, &PageBox::from(&fr), 1.0)
+                blank_outside(g, lid - 6.0, mm, &PageBox::from(&fr), 1.0, false)
             })
         })
         .collect();
@@ -305,7 +321,8 @@ fn outermost(g: &Gray, side: usize, lid: f32, mm: f64) -> Option<Edge> {
 }
 
 /// Is there really nothing but blank glass, dust and shadow outside the box?
-fn blank_outside(g: &Gray, lid: f32, mm: f64, b: &PageBox, f: f64) -> bool {
+/// `dirty`: the lid isn't the cleanest, so lone dark specks are fine too.
+fn blank_outside(g: &Gray, limit: f32, mm: f64, b: &PageBox, f: f64, dirty: bool) -> bool {
     let b = PageBox { x: (b.x + 0.5) / f - 0.5, y: (b.y + 0.5) / f - 0.5, w: b.w / f, h: b.h / f, angle: b.angle };
     let rim = 2.0 * mm;
     let mut on: Vec<bool> = (0..g.w * g.h)
@@ -314,11 +331,12 @@ fn blank_outside(g: &Gray, lid: f32, mm: f64, b: &PageBox, f: f64) -> bool {
             let (u, v) = b.within(x, y);
             let outside = u.abs() > b.w / 2.0 + rim || v.abs() > b.h / 2.0 + rim;
             let edge = x < rim || y < rim || x > g.w as f64 - 1.0 - rim || y > g.h as f64 - 1.0 - rim;
-            outside && !edge && g.px[i] < lid - 6.0
+            outside && !edge && g.px[i] < limit
         })
         .collect();
     // `flood` skips small groups, so measure here: writing is taller than dust, even if thin.
     let mut stack = vec![];
+    let mut specks: Vec<Pt> = vec![];
     for s in 0..on.len() {
         if !on[s] {
             continue;
@@ -342,9 +360,17 @@ fn blank_outside(g: &Gray, lid: f32, mm: f64, b: &PageBox, f: f64) -> bool {
         }
         // A speck or bit of lint is short and pale; writing is dark, or longer.
         let long = (x1 - x0 + 1).max(y1 - y0 + 1) as f64 / mm;
-        if long > 2.5 || (long > 1.2 && darkest < lid - 35.0) {
+        if long > 2.5 {
             return false;
         }
+        if long > 1.2 && darkest < limit - 29.0 {
+            if !dirty {
+                return false;
+            }
+            specks.push(((x0 + x1) as f64 / 2.0, (y0 + y1) as f64 / 2.0));
+        }
     }
-    true
+    // Letters come in company.
+    let near = |a: &Pt, b: &Pt| (a.0 - b.0).hypot(a.1 - b.1) < 8.0 * mm;
+    !specks.iter().enumerate().any(|(i, a)| specks[i + 1..].iter().any(|b| near(a, b)))
 }

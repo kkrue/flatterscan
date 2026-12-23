@@ -12,6 +12,8 @@ Agreed order (Dec 22, 2026). Each step waits for a go-ahead.
 - [x] New layout: groups, icon strip, Options and Settings dialogs, delay, Scan clears / Add Page adds, Flatten for one page with the lid open (Dec 22, 2026)
 - [x] Undo and Redo instead of Bring Back; no X in the preview, Delete key with a tooltip (Dec 22, 2026)
 - [x] Windows version with installer (Dec 22, 2026); runs on a real PC
+- [x] Find Edges and Split on a lid that's gray in places, like the Epson's; the view centers on what was scanned and turns it on the spot; scanners come and go in the list as they're switched on and off; Cancel while scanning (Dec 23, 2026; for 0.1.2)
+- [ ] Preview: a quick coarse scan of the whole glass, draw a box, and scan only that at full resolution (asked about Dec 23, 2026; not approved yet)
 - [ ] Crop box: Enter makes the rest of the scan disappear, leaving only what's inside the box. As in DocBox: for good, the cropped-out part isn't kept, so Undo can't bring it back (Dec 23, 2026; for a later version)
 - [ ] Descreen: try it on a real 600 dpi scan of something printed
 - [ ] Scanner window: try it on the real scanner, photo sizes and 600 dpi especially

@@ -1,6 +1,6 @@
 //! Made-up sheets of paper on made-up glass.
 use flatterscan::image::{Rgb, RgbImage};
-use flatterscan::{cut_page, find_page, PageBox};
+use flatterscan::{cut_page, find_page, split_photos, PageBox, SplitOptions};
 
 const DPI: f64 = 300.0;
 fn mm(v: f64) -> f64 {
@@ -149,4 +149,47 @@ fn cuts_straight() {
     let flat = PageBox { x: 1000.0, y: 900.0, w: 400.0, h: 300.0, angle: 0.0 };
     let c = cut_page(&img, &flat);
     assert_eq!((c.width(), c.height(), *c.get_pixel(7, 9)), (400, 300, *img.get_pixel(807, 759)));
+}
+
+/// An Epson V300's lid: gray toward the left end of the glass, blotchy, dusty (Dec 2026).
+fn epson(prints: &[(&PageBox, [f64; 3])]) -> RgbImage {
+    let mut r = Rng(11);
+    let mut img = RgbImage::from_fn(2550, 3504, |x, y| {
+        let (x, y) = (x as f64, y as f64);
+        let mut p = [253.0 - 30.0 * (-x / mm(6.0)).exp() - 9.0 * (-(3504.0 - y) / mm(12.0)).exp() + 2.5 * (x / 400.0).sin() * (y / 500.0).cos(); 3];
+        for (b, c) in prints {
+            let (u, v) = b.within(x, y);
+            if u.abs() < b.w / 2.0 && v.abs() < b.h / 2.0 {
+                p = c.map(|c| c + 25.0 * (u / 60.0).sin() * (v / 45.0).cos());
+            }
+        }
+        let n = (r.next() - 0.5) * 3.0;
+        Rgb(p.map(|c| (c + n).clamp(0.0, 255.0) as u8))
+    });
+    for (x, y) in [(2440, 440), (400, 2900), (1900, 3000)] {
+        (0..15).for_each(|i| (0..9).for_each(|j| img.put_pixel(x + i, y + j, Rgb([120; 3]))));
+    }
+    img
+}
+
+#[test]
+fn a_photo_on_an_uneven_lid() {
+    for b in [at(0.0, 0.0, 148.0, 100.0, 0.0), at(3.0, 60.0, 100.0, 148.0, 1.5), at(60.0, 80.0, 127.0, 89.0, -2.0)] {
+        let img = epson(&[(&b, [110.0, 80.0, 60.0])]);
+        close(find_page(&img, Some(300.0)), &b, 1.0);
+        let got = split_photos(&img, &SplitOptions { dpi: Some(300.0), ..Default::default() });
+        assert_eq!(got.len(), 1, "{:?}", got.iter().map(|p| p.image.dimensions()).collect::<Vec<_>>());
+    }
+    // Two down the left side, joined by the gray.
+    let (a, b) = (at(0.0, 5.0, 148.0, 100.0, 0.0), at(1.0, 130.0, 100.0, 148.0, 0.5));
+    let got = split_photos(&epson(&[(&a, [110.0, 80.0, 60.0]), (&b, [60.0, 90.0, 130.0])]), &SplitOptions { dpi: Some(300.0), ..Default::default() });
+    assert_eq!(got.len(), 2);
+    // Writing beside it still keeps the page whole.
+    let mut img = epson(&[(&a, [110.0, 80.0, 60.0])]);
+    for k in 0..4 {
+        (0..20).for_each(|i| (0..5).for_each(|j| img.put_pixel(1200 + k * 40 + j, 2200 + i, Rgb([90; 3]))));
+    }
+    assert_eq!(find_page(&img, Some(300.0)), None);
+    // Nothing on the glass at all.
+    assert_eq!(find_page(&epson(&[]), Some(300.0)), None);
 }

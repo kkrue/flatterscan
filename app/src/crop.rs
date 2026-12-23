@@ -32,6 +32,24 @@ struct Map {
 }
 
 impl Map {
+    /// The whole page in `full`; or, with `focus` on something much smaller, that in the middle and large.
+    /// Turning the page then turns it on the spot.
+    fn new(full: Rect, (w, h): (f64, f64), turn: u32, mirror: bool, focus: Option<&PageBox>) -> Map {
+        let shown = if turn % 180 == 90 { Vec2::new(h as f32, w as f32) } else { Vec2::new(w as f32, h as f32) };
+        // Room around the page, so sides at the very edge can be grabbed.
+        let pad = 14.0;
+        let space = full.size() - Vec2::splat(2.0 * pad);
+        let k = (space.x / shown.x).min(space.y / shown.y);
+        let mut m = Map { rect: Rect::from_center_size(full.center(), shown * k), turn, mirror, w, h };
+        if let Some(b) = focus.filter(|b| b.w * b.h < 0.6 * w * h) {
+            // The same size whichever way it's turned.
+            let close = space.x.min(space.y) / (1.15 * b.w.max(b.h)) as f32;
+            m.rect = Rect::from_center_size(full.center(), shown * close.min(4.0 * k));
+            m.rect = m.rect.translate(full.center() - m.screen((b.x, b.y)));
+        }
+        m
+    }
+
     fn screen(&self, p: (f64, f64)) -> Pos2 {
         let (x, y) = ((p.0 / self.w) as f32, (p.1 / self.h) as f32);
         let (u, v) = match self.turn {
@@ -80,15 +98,11 @@ fn off_segment(p: Pos2, a: Pos2, b: Pos2) -> f32 {
 
 impl CropView {
     /// Shows the page in `space`. True once a drag that changed the box ends.
-    /// `size` is the page's real size in pixels, `dpi` its resolution.
-    pub fn show(&mut self, ui: &mut egui::Ui, space: Vec2, tex: &egui::TextureHandle, size: (u32, u32), (turn, mirror): (u32, bool), dpi: f64, area: &mut Option<PageBox>) -> bool {
+    /// `size` is the page's real size in pixels, `dpi` its resolution, `focus` what to put in the middle.
+    pub fn show(&mut self, ui: &mut egui::Ui, space: Vec2, tex: &egui::TextureHandle, size: (u32, u32), (turn, mirror): (u32, bool), dpi: f64, focus: Option<PageBox>, area: &mut Option<PageBox>) -> bool {
         let (w, h) = (size.0 as f64, size.1 as f64);
-        let shown = if turn % 180 == 90 { Vec2::new(h as f32, w as f32) } else { Vec2::new(w as f32, h as f32) };
-        // Room around the page, so sides at the very edge can be grabbed.
-        let pad = 14.0;
-        let fit = shown * ((space.x - 2.0 * pad) / shown.x).min((space.y - 2.0 * pad) / shown.y);
         let (full, resp) = ui.allocate_exact_size(space, Sense::click_and_drag());
-        let map = Map { rect: Rect::from_center_size(full.center(), fit), turn, mirror, w, h };
+        let map = Map::new(full, (w, h), turn, mirror, focus.as_ref().filter(|_| area.is_some()));
         let p = ui.painter_at(full);
         let page = [(0.0, 0.0), (w, 0.0), (w, h), (0.0, h)].map(|c| map.screen(c));
         let mut mesh = egui::Mesh::with_texture(tex.id());
@@ -218,6 +232,25 @@ mod tests {
         // Turned right, the page's top left is at the top right.
         let m = Map { rect: Rect::from_min_size(Pos2::ZERO, Vec2::new(300.0, 400.0)), turn: 90, mirror: false, w: 100.0, h: 100.0 };
         assert_eq!(m.screen((0.0, 0.0)), egui::pos2(300.0, 0.0));
+    }
+
+    #[test]
+    fn turns_on_the_spot() {
+        let full = Rect::from_min_size(egui::pos2(100.0, 50.0), Vec2::new(900.0, 700.0));
+        let b = PageBox { x: 880.0, y: 600.0, w: 1760.0, h: 1200.0, angle: 0.0 };
+        for (turn, mirror) in [(0, false), (90, false), (180, true), (270, false)] {
+            let m = Map::new(full, (2544.0, 3504.0), turn, mirror, Some(&b));
+            assert!(m.screen((b.x, b.y)).distance(full.center()) < 0.1);
+            let c = b.corners().map(|c| m.screen(c));
+            assert!(c.iter().all(|c| full.contains(*c)), "{turn}: {c:?}");
+            // As large each time.
+            assert!((c[0].distance(c[1]) - 672.0 / 1.15).abs() < 1.0);
+            let q = m.page(m.screen((700.0, 2100.0)));
+            assert!((q.0 - 700.0).abs() < 0.5 && (q.1 - 2100.0).abs() < 0.5);
+        }
+        // Something that fills most of the glass is shown with all of it.
+        let page = PageBox { x: 1272.0, y: 1752.0, w: 2480.0, h: 3400.0, angle: 0.0 };
+        assert!(full.contains_rect(Map::new(full, (2544.0, 3504.0), 90, false, Some(&page)).rect));
     }
 
     #[test]

@@ -9,7 +9,11 @@
 use anyhow::{anyhow, bail, Context, Result};
 use reqwest::{Client, StatusCode, Url};
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
+
+/// How long to look for scanners.
+const LONGEST: Duration = Duration::from_secs(5);
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Scanner {
@@ -49,8 +53,9 @@ pub fn address(typed: &str) -> String {
 }
 
 /// Look for scanners announcing themselves on the network (Bonjour). Blocking.
+/// `all`: take the full time, for ones that are slow to answer.
 #[cfg(not(target_os = "macos"))]
-pub fn find() -> Result<Vec<Scanner>> {
+pub fn find(all: bool) -> Result<Vec<Scanner>> {
     use mdns_sd::{ServiceDaemon, ServiceEvent};
     let mdns = ServiceDaemon::new()?;
     let events = mdns.browse("_uscan._tcp.local.")?;
@@ -58,7 +63,8 @@ pub fn find() -> Result<Vec<Scanner>> {
     let mut found: Vec<Scanner> = vec![];
     let mut since: Option<Instant> = None;
     // Once one answers, give any others a moment more.
-    while start.elapsed() < Duration::from_secs(5) && since.is_none_or(|s| s.elapsed() < Duration::from_millis(1200)) {
+    let more = Duration::from_millis(1200);
+    while start.elapsed() < LONGEST && (all || since.is_none_or(|s| s.elapsed() < more)) {
         let Ok(ServiceEvent::ServiceResolved(i)) = events.recv_timeout(Duration::from_millis(150)) else { continue };
         let Some(ip) = i.get_addresses_v4().into_iter().next() else { continue };
         let rs = i.get_property_val_str("rs").map(|v| v.trim_matches('/')).filter(|v| !v.is_empty()).unwrap_or("eSCL");
@@ -73,8 +79,9 @@ pub fn find() -> Result<Vec<Scanner>> {
 }
 
 /// Look for scanners announcing themselves on the network (Bonjour). Blocking.
+/// `all`: take the full time, for ones that are slow to answer.
 #[cfg(target_os = "macos")]
-pub fn find() -> Result<Vec<Scanner>> {
+pub fn find(all: bool) -> Result<Vec<Scanner>> {
     use std::io::Read;
     let mut child = std::process::Command::new("dns-sd")
         .args(["-Z", "_uscan._tcp", "local."])
@@ -96,11 +103,11 @@ pub fn find() -> Result<Vec<Scanner>> {
     let start = Instant::now();
     let mut found = vec![];
     let mut since = None;
-    while start.elapsed() < Duration::from_secs(5) {
+    while start.elapsed() < LONGEST {
         std::thread::sleep(Duration::from_millis(150));
         found = parse_zone(&String::from_utf8_lossy(&text.lock().unwrap()));
         // Once one answers, give any others a moment more.
-        if !found.is_empty() && since.get_or_insert_with(Instant::now).elapsed() > Duration::from_millis(700) {
+        if !all && !found.is_empty() && since.get_or_insert_with(Instant::now).elapsed() > Duration::from_millis(700) {
             break;
         }
     }
@@ -219,7 +226,8 @@ fn settings_xml(c: &Caps, o: &Opts) -> String {
 }
 
 /// Scan what's on the glass: a JPEG.
-pub async fn scan_page(url: &str, caps: &Caps, o: &Opts) -> Result<Vec<u8>> {
+/// `None` if `stop` was set on the way.
+pub async fn scan_page(url: &str, caps: &Caps, o: &Opts, stop: &AtomicBool) -> Result<Option<Vec<u8>>> {
     let cl = client(url)?;
     let r = cl
         .post(format!("{url}/ScanJobs"))
@@ -241,9 +249,22 @@ pub async fn scan_page(url: &str, caps: &Caps, o: &Opts) -> Result<Vec<u8>> {
     let next = format!("{job}/NextDocument");
     let start = Instant::now();
     let got = loop {
-        let r = cl.get(&next).send().await.map_err(unreachable)?;
-        match r.status() {
-            s if s.is_success() => break r.bytes().await.map_err(unreachable).map(|b| b.to_vec()),
+        let page = async {
+            let r = cl.get(&next).send().await.map_err(unreachable)?;
+            let s = r.status();
+            Ok::<_, anyhow::Error>((s, if s.is_success() { r.bytes().await.map_err(unreachable)?.to_vec() } else { vec![] }))
+        };
+        let Some(r) = unless(stop, page).await else {
+            // Tells the scanner to stop where it is.
+            let _ = cl.delete(job).timeout(Duration::from_secs(15)).send().await;
+            return Ok(None);
+        };
+        let (status, data) = match r {
+            Ok(r) => r,
+            Err(e) => break Err(e),
+        };
+        match status {
+            s if s.is_success() => break Ok(data),
             StatusCode::SERVICE_UNAVAILABLE if start.elapsed() < Duration::from_secs(600) => tokio::time::sleep(Duration::from_secs(1)).await,
             s => break Err(anyhow!("The scanner stopped without sending the page ({s}).")),
         }
@@ -255,7 +276,20 @@ pub async fn scan_page(url: &str, caps: &Caps, o: &Opts) -> Result<Vec<u8>> {
     let _ = cl.delete(job).timeout(Duration::from_secs(10)).send().await;
     let data = got?;
     jpeg_info(&data).context("The scanner sent something that isn't a picture")?;
-    Ok(data)
+    Ok(Some(data))
+}
+
+/// Waits for `f`, or gives it up once `stop` is set.
+async fn unless<T>(stop: &AtomicBool, f: impl std::future::Future<Output = T>) -> Option<T> {
+    let mut f = std::pin::pin!(f);
+    loop {
+        if stop.load(Ordering::Relaxed) {
+            return None;
+        }
+        if let Ok(r) = tokio::time::timeout(Duration::from_millis(100), &mut f).await {
+            return Some(r);
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]

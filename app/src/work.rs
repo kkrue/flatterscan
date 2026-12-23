@@ -4,7 +4,9 @@ use anyhow::{bail, Context, Result};
 use eframe::egui;
 use image::{imageops, ImageDecoder, RgbImage};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
 use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::Arc;
 
 use crate::export::{self, Format};
 use crate::scanner::{self, Caps, Opts, Scanner};
@@ -18,9 +20,13 @@ const LARGE: u32 = 2200;
 
 pub enum Msg {
     Scanners(Result<Vec<Scanner>>),
-    Ready(Result<Caps>),
+    /// Everything that answers now, every few seconds.
+    Seen(Vec<Scanner>),
+    /// What the scanner at this address can do.
+    Ready(String, Result<Caps>),
     /// A finished scan and its small copy.
     Scanned(Result<(Sheet, RgbImage)>),
+    Cancelled,
     /// Something worth knowing about the scan that just came.
     Note(String),
     Added(Result<(Sheet, RgbImage)>),
@@ -293,10 +299,20 @@ impl Work {
     pub fn find(&self, typed: String) {
         self.run(move |send| {
             send(Msg::Scanners(if typed.trim().is_empty() {
-                scanner::find()
+                scanner::find(false)
             } else {
                 Ok(vec![Scanner { name: typed.trim().into(), url: scanner::address(&typed) }])
             }))
+        });
+    }
+
+    /// Keeps an eye out for scanners being switched on and off, as long as the app runs.
+    pub fn watch(&self) {
+        self.run(|send| loop {
+            if let Ok(l) = scanner::find(true) {
+                send(Msg::Seen(l));
+            }
+            std::thread::sleep(std::time::Duration::from_secs(5));
         });
     }
 
@@ -314,13 +330,16 @@ impl Work {
     }
 
     pub fn check(&self, url: String) {
-        self.run(move |send| send(Msg::Ready(block(scanner::caps(&url)))));
+        self.run(move |send| {
+            let c = block(scanner::caps(&url));
+            send(Msg::Ready(url, c))
+        });
     }
 
-    pub fn scan(&self, url: String, caps: Caps, o: Opts, auto: Auto, white: bool, level: f32) {
+    pub fn scan(&self, url: String, caps: Caps, o: Opts, auto: Auto, white: bool, level: f32, stop: Arc<AtomicBool>) {
         self.run(move |send| {
             let done = (|| {
-                let mut data = block(scanner::scan_page(&url, &caps, &o))?;
+                let Some(mut data) = block(scanner::scan_page(&url, &caps, &o, &stop))? else { return Ok(None) };
                 let mut i = scanner::jpeg_info(&data)?;
                 let mut sure = true;
                 if flatterscan::stored_dpi(&data).is_none() {
@@ -346,9 +365,13 @@ impl Work {
                 }
                 let file = store::new_file("jpg")?;
                 std::fs::write(&file, &data).context("couldn't keep the scan")?;
-                sheet_for(&file, i.dpi, auto, white, level)
+                sheet_for(&file, i.dpi, auto, white, level).map(Some)
             })();
-            send(Msg::Scanned(done));
+            send(match done {
+                Ok(None) => Msg::Cancelled,
+                Ok(Some(s)) => Msg::Scanned(Ok(s)),
+                Err(e) => Msg::Scanned(Err(e)),
+            });
         });
     }
 
