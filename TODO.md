@@ -12,7 +12,7 @@ Agreed order (Dec 22, 2026). Each step waits for a go-ahead.
 - [x] New layout: groups, icon strip, Options and Settings dialogs, delay, Scan clears / Add Page adds, Flatten for one page with the lid open (Dec 22, 2026)
 - [x] Undo and Redo instead of Bring Back; no X in the preview, Delete key with a tooltip (Dec 22, 2026)
 - [x] Windows version with installer (Dec 22, 2026); runs on a real PC
-- [ ] Crop box: Enter makes the rest of the scan disappear, leaving only what's inside the box (Dec 23, 2026; for a later version)
+- [ ] Crop box: Enter makes the rest of the scan disappear, leaving only what's inside the box. As in DocBox: for good, the cropped-out part isn't kept, so Undo can't bring it back (Dec 23, 2026; for a later version)
 - [ ] Descreen: try it on a real 600 dpi scan of something printed
 - [ ] Scanner window: try it on the real scanner, photo sizes and 600 dpi especially
 - [ ] Scanner window: 1200 x 1200 dpi on the Brother (not yet). Over eSCL it only offers 100 to 600, so this needs Brother's own protocol on TCP 54921
