@@ -10,6 +10,7 @@ use crate::export::{self, Format};
 use crate::scanner::{self, Caps, Opts, Scanner};
 use crate::sheet::{self, Auto, Sheet};
 use crate::store::{self, Join};
+use crate::update::{self, Release};
 
 /// Longest side of the picture kept for the bottom row, and for the large view.
 const SMALL: u32 = 480;
@@ -32,6 +33,8 @@ pub enum Msg {
     Folder(PathBuf),
     Made(Made),
     Editor(PathBuf),
+    Newer(Release),
+    Updated(Result<()>),
     Editing(Result<store::Edit>),
     Edited(PathBuf, Option<(std::time::SystemTime, u64)>, Result<(Sheet, RgbImage)>),
 }
@@ -198,6 +201,13 @@ fn block<T>(f: impl std::future::Future<Output = Result<T>>) -> Result<T> {
     tokio::runtime::Builder::new_current_thread().enable_all().build()?.block_on(f)
 }
 
+/// Installs a newer version if there is one, and says which.
+pub fn update_now() -> Result<Option<String>> {
+    let Some(r) = block(update::check())? else { return Ok(None) };
+    block(update::install(&r))?;
+    Ok(Some(r.version))
+}
+
 fn shrunk(img: &RgbImage, most: u32) -> RgbImage {
     let k = most as f64 / img.width().max(img.height()) as f64;
     if k >= 1.0 {
@@ -288,6 +298,19 @@ impl Work {
                 Ok(vec![Scanner { name: typed.trim().into(), url: scanner::address(&typed) }])
             }))
         });
+    }
+
+    /// Looks for a newer version. No news, or no internet, goes unmentioned.
+    pub fn look_for_update(&self) {
+        self.run(|send| {
+            if let Ok(Some(r)) = block(update::check()) {
+                send(Msg::Newer(r));
+            }
+        });
+    }
+
+    pub fn update(&self, r: Release) {
+        self.run(move |send| send(Msg::Updated(block(update::install(&r)))));
     }
 
     pub fn check(&self, url: String) {

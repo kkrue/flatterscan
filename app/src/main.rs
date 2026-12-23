@@ -9,6 +9,7 @@ mod look;
 mod scanner;
 mod sheet;
 mod store;
+mod update;
 mod work;
 
 use eframe::egui;
@@ -18,10 +19,34 @@ fn main() {
         println!("FlatterScan {}", env!("CARGO_PKG_VERSION"));
         return;
     }
+    update::clean_up();
+    if std::env::args().nth(1).as_deref() == Some("--update") {
+        match work::update_now() {
+            Ok(Some(v)) => println!("Updated to {v}."),
+            Ok(None) => println!("FlatterScan {} is up to date.", update::VERSION),
+            Err(e) => {
+                eprintln!("Couldn't update: {e:#}");
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
     // One at a time: two would write over each other's list of scans.
     let _ = std::fs::create_dir_all(store::dir());
     let lock = std::fs::File::options().create(true).truncate(false).write(true).open(store::dir().join("lock"));
-    if !lock.as_ref().is_ok_and(|f| f.try_lock().is_ok()) {
+    // After an update the copy before this one may need a moment to close.
+    let tries = if std::env::var_os("FLATTERSCAN_RESTART").is_some() { 100 } else { 1 };
+    let free = lock.as_ref().is_ok_and(|f| {
+        (0..tries).any(|i| {
+            if i > 0 {
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+            f.try_lock().is_ok()
+        })
+    });
+    // The programs Edit starts shouldn't be told about it.
+    std::env::remove_var("FLATTERSCAN_RESTART");
+    if !free {
         let text = if lock.is_ok() { "FlatterScan is already running.".to_string() } else { format!("Couldn't use the folder {}.", store::dir().display()) };
         eprintln!("{text}");
         let _ = rfd::MessageDialog::new().set_title("FlatterScan").set_description(text).show();

@@ -11,8 +11,15 @@ cloud, no AI service.
 
 ## The scanner window
 
-`./make-app.sh` builds FlatterScan.app (Mac) and puts it in Applications.
-`./make-windows.sh`, also run on a Mac, makes the Windows program and its installer in `target/windows`.
+Download it from [Releases](https://github.com/kkrue/flatterscan/releases/latest):
+
+- **Mac** (Apple chips): `FlatterScan-mac.zip`. Unzip it and drag FlatterScan into Applications.
+  The app isn't registered with Apple, so macOS stops it the first time: open System Settings,
+  Privacy & Security, scroll down and click Open Anyway.
+- **Windows** 10 and 11: `FlatterScan-Setup-<version>.exe`. If Windows says it protected your PC,
+  click More info, then Run anyway.
+
+When it starts it looks here for a newer version, and asks before installing it.
 
 It works with flatbed scanners on your network that speak eSCL (AirScan), as most
 made in the last ten years do. No driver needed. USB-only scanners aren't supported,
@@ -50,7 +57,7 @@ but pictures from anywhere can be dropped into the window.
 `flatterscan split scan.jpg` makes `scan-1.jpg`, `scan-2.jpg`... beside the scan, in
 reading order. Give it as many scans as you like. The scans are never changed.
 
-- Leave a small gap between photos: 1/8 inch is comfortable. Crooked is fine.
+- Leave a small gap between photos: 3 mm is comfortable. Crooked is fine.
 - No dark paper needed. White borders stay on.
 - Photos keep the way up they had on the glass.
 - Photos that touch come out as one. FlatterScan says so when the shape gives it away,
@@ -83,6 +90,19 @@ a grey band of glare.
 
 Print that was too far off the glass is out of focus. FlatterScan sharpens it a bit,
 but it won't invent letters. Press harder there, or use a scanner that sees deeper.
+
+## Building it yourself
+
+With [Rust](https://rustup.rs) installed, on a Mac:
+
+- `./make-app.sh` builds FlatterScan.app and puts it in Applications.
+- `./make-windows.sh` makes the Windows program and its installer in `target/windows`.
+  It needs `rustup target add x86_64-pc-windows-gnu` and `brew install mingw-w64 makensis` once.
+- `./make-release.sh "What's new"` publishes the version in `app/Cargo.toml` as a GitHub release,
+  which is where copies of FlatterScan get their updates.
+- `cargo build --release` builds just the command line tool, `target/release/flatterscan`.
+
+Setting `FLATTERSCAN_NO_UPDATE` turns the update check off.
 
 ## As a library
 

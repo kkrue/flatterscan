@@ -119,7 +119,7 @@ fn never_cuts_writing() {
     // A yellow slip with a stray handwritten word beside it.
     let slip = at(10.0, 10.0, 100.0, 120.0, 0.0);
     let mut img = glass(&slip, [252.0, 252.0, 175.0], 40.0, true);
-    // Lint on the glass is no reason to stop (Kurt's receipt, Dec 2026).
+    // Lint on the glass is no reason to stop (a receipt, Dec 2026).
     (0..18).for_each(|i| (0..2).for_each(|j| img.put_pixel(2000 + i, 2000 + j, Rgb([215; 3]))));
     close(find_page(&img, Some(300.0)), &slip, 0.8);
     // Small, pale writing isn't lint.

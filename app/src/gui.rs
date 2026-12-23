@@ -13,6 +13,7 @@ use crate::look;
 use crate::scanner::{Caps, Opts, Scanner};
 use crate::sheet::{turned, Auto, Sheet};
 use crate::store::{self, Join, Session, Settings, Source, State, SIZES};
+use crate::update::{self, Release};
 use crate::work::{Made, Msg, Work};
 
 /// A small picture for the row, and what it was made from.
@@ -73,6 +74,12 @@ pub struct App {
     /// An edited copy is being taken in.
     taking: bool,
     looked: Instant,
+
+    /// A newer version to ask about, or being installed.
+    newer: Option<Release>,
+    updating: bool,
+    /// The new version is in place: start it as soon as nothing is going on.
+    restart: bool,
 }
 
 fn texture(ctx: &egui::Context, name: &str, img: &RgbImage) -> egui::TextureHandle {
@@ -158,6 +165,11 @@ fn icon(ui: &mut egui::Ui, what: Icon, on: bool, tip: &str) -> bool {
     r.on_hover_text(tip).clicked()
 }
 
+/// Seconds since 1970.
+fn seconds() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+}
+
 fn state(ses: &Session, set: &Settings) -> State {
     State { sheets: ses.sheets.clone(), sources: ses.sources.clone(), join: set.join, white: set.white, level: set.level, smooth: set.smooth }
 }
@@ -180,6 +192,9 @@ impl App {
         }
         let work = Work::new(cc.egui_ctx.clone());
         work.find(set.address.clone());
+        if update::enabled() && set.update_later <= seconds() {
+            work.look_for_update();
+        }
         let now = state(&ses, &set);
         App {
             work,
@@ -210,6 +225,9 @@ impl App {
             note: None,
             taking: false,
             looked: Instant::now(),
+            newer: None,
+            updating: false,
+            restart: false,
         }
     }
 
@@ -440,6 +458,12 @@ impl App {
 
     fn take(&mut self, m: Msg) {
         match m {
+            Msg::Newer(r) => self.newer = Some(r),
+            Msg::Updated(Ok(())) => self.restart = true,
+            Msg::Updated(Err(e)) => {
+                (self.newer, self.updating) = (None, false);
+                self.say(format!("Couldn't update: {e:#}"), true);
+            }
             Msg::Scanners(Ok(l)) if l.is_empty() => {
                 self.looking = false;
                 self.trouble = Some("No scanner found. Is it on, and on the same network?".into());
@@ -876,6 +900,47 @@ impl App {
         }
     }
 
+    /// Asks once about a newer version, installs it, and starts it.
+    fn update_window(&mut self, ctx: &egui::Context) {
+        if self.restart && self.idle() && !self.taking && self.fresh.is_empty() {
+            self.restart = false;
+            self.keep();
+            // The new copy waits for this one to close.
+            match std::env::current_exe().and_then(|exe| std::process::Command::new(exe).env("FLATTERSCAN_RESTART", "1").spawn()) {
+                Ok(_) => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+                Err(_) => {
+                    (self.newer, self.updating) = (None, false);
+                    self.say("Updated. Quit and open FlatterScan again to use the new version.", false);
+                }
+            }
+        }
+        let Some(r) = self.newer.clone() else { return };
+        let (mut now, mut later) = (false, false);
+        egui::Window::new("Update").collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO).order(egui::Order::Foreground).show(ctx, |ui| {
+            ui.label(RichText::new(format!("FlatterScan {} is available", r.version)).size(16.0).strong());
+            ui.label(format!("You have version {}. Your scans stay, and FlatterScan restarts when it's done.", update::VERSION));
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                if self.updating {
+                    ui.spinner();
+                    ui.label("Updating…");
+                } else {
+                    now = ui.button(RichText::new("Update Now").strong()).clicked();
+                    later = ui.button("Not Now").clicked();
+                }
+            });
+        });
+        if later {
+            self.newer = None;
+            // Tomorrow, even if that's a little earlier in the day.
+            self.set.update_later = seconds() + 16 * 3600;
+        }
+        if now {
+            self.updating = true;
+            self.work.update(r);
+        }
+    }
+
     // ------------------------------------------------------------ bottom: every scan
 
     fn row(&mut self, ui: &mut egui::Ui) {
@@ -1273,6 +1338,7 @@ impl eframe::App for App {
         egui::CentralPanel::default().show(ctx, |ui| self.middle(ui));
         self.options_window(ctx);
         self.settings_window(ctx);
+        self.update_window(ctx);
         self.message(ctx);
         if self.set != self.kept && !ctx.input(|i| i.pointer.any_down()) {
             self.kept = self.set.clone();

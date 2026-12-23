@@ -35,6 +35,8 @@ pub struct Settings {
     pub delay: u32,
     /// The app Edit opens scans in.
     pub editor: PathBuf,
+    /// Not Now to an update: don't ask again before this time (seconds since 1970).
+    pub update_later: u64,
 }
 
 impl Default for Settings {
@@ -61,6 +63,7 @@ impl Default for Settings {
             join: Join::None,
             delay: 0,
             editor: PathBuf::new(),
+            update_later: 0,
         }
     }
 }
