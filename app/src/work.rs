@@ -9,6 +9,7 @@ use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Arc;
 
 use crate::export::{self, Format};
+use crate::preview::{self, Look};
 use crate::scanner::{self, Caps, Opts, Scanner};
 use crate::sheet::{self, Auto, Sheet};
 use crate::store::{self, Join};
@@ -26,6 +27,8 @@ pub enum Msg {
     Ready(String, Result<Caps>),
     /// A finished scan and its small copy.
     Scanned(Result<(Sheet, RgbImage)>),
+    /// A quick look at the whole glass.
+    Previewed(Result<Look>),
     Cancelled,
     /// Something worth knowing about the scan that just came.
     Note(String),
@@ -336,7 +339,33 @@ impl Work {
         });
     }
 
-    pub fn scan(&self, url: String, caps: Caps, o: Opts, auto: Auto, white: bool, level: f32, stop: Arc<AtomicBool>) {
+    pub fn preview(&self, url: String, caps: Caps, color: bool, auto: Auto, stop: Arc<AtomicBool>) {
+        self.run(move |send| {
+            let done = (|| {
+                let o = Opts { dpi: preview::coarse(&caps), color, area: (caps.max_w, caps.max_h), from: (0, 0) };
+                let Some(mut data) = block(scanner::scan_page(&url, &caps, &o, &stop))? else { return Ok(None) };
+                let mut i = scanner::jpeg_info(&data)?;
+                if flatterscan::stored_dpi(&data).is_none() {
+                    (i.dpi, _) = tell_dpi((i.w, i.h), &o, &caps);
+                }
+                if !color && i.parts == 3 {
+                    data = export::jpeg(&image::load_from_memory(&data)?.into_luma8().into(), i.dpi)?;
+                }
+                let file = store::new_file("jpg")?;
+                std::fs::write(&file, &data).context("couldn't keep the preview")?;
+                Ok(Some(Look::new(sheet_for(&file, i.dpi, auto, false, 0.0)?.0, &caps)))
+            })();
+            send(match done {
+                Ok(None) => Msg::Cancelled,
+                Ok(Some(l)) => Msg::Previewed(Ok(l)),
+                Err(e) => Msg::Previewed(Err(e)),
+            });
+        });
+    }
+
+    /// `look`: scan only what's in the box on this preview (`o` says which part that is).
+    #[allow(clippy::too_many_arguments)]
+    pub fn scan(&self, url: String, caps: Caps, o: Opts, look: Option<Look>, auto: Auto, white: bool, level: f32, stop: Arc<AtomicBool>) {
         self.run(move |send| {
             let done = (|| {
                 let Some(mut data) = block(scanner::scan_page(&url, &caps, &o, &stop))? else { return Ok(None) };
@@ -356,7 +385,10 @@ impl Work {
                 if much || tint {
                     let mut img = image::load_from_memory(&data)?;
                     if much {
-                        img = img.crop_imm(0, 0, want.0.min(i.w), want.1.min(i.h));
+                        // A scanner that sent the whole glass anyway counts from its corner.
+                        let all = i.w * 300 / i.dpi + 60 > caps.max_w && i.h * 300 / i.dpi + 60 > caps.max_h;
+                        let (x, y) = if all { (o.from.0 * i.dpi / 300, o.from.1 * i.dpi / 300) } else { (0, 0) };
+                        img = img.crop_imm(x, y, want.0.min(i.w - x.min(i.w)), want.1.min(i.h - y.min(i.h)));
                     }
                     if tint {
                         img = img.into_luma8().into();
@@ -365,7 +397,18 @@ impl Work {
                 }
                 let file = store::new_file("jpg")?;
                 std::fs::write(&file, &data).context("couldn't keep the scan")?;
-                sheet_for(&file, i.dpi, auto, white, level).map(Some)
+                let Some(l) = look else { return sheet_for(&file, i.dpi, auto, white, level).map(Some) };
+                let img = sheet::open(&file)?.into_rgb8();
+                let coarse = sheet::open(&store::waiting().join(&l.sheet.file))?.into_rgb8();
+                let mut s = Sheet { size: img.dimensions(), dpi: i.dpi, white, level, smooth: false, ..l.sheet.clone() };
+                s.file = file.file_name().unwrap_or_default().to_string_lossy().into_owned();
+                s.area = l.fit(&coarse, &img, i.dpi, o.from);
+                if auto.upright && l.sheet.turn == l.found.1 {
+                    // Easier to tell from the better picture, unless it was turned by hand.
+                    s.turn = sheet::look_at(&img, i.dpi, Auto { edges: false, straighten: false, ..auto }).1;
+                }
+                s.spread = flatterscan::is_spread(&img, Some(i.dpi as f32));
+                Ok(Some((s, shrunk(&img, SMALL))))
             })();
             send(match done {
                 Ok(None) => Msg::Cancelled,
@@ -503,7 +546,7 @@ mod tests {
     #[test]
     fn scans_that_do_not_say_their_resolution() {
         let caps = Caps { dpis: vec![100, 200, 300, 600], max_w: 2550, max_h: 3507, ..Default::default() };
-        let photo = Opts { dpi: 300, color: true, area: (1200, 1800) };
+        let photo = Opts { dpi: 300, color: true, area: (1200, 1800), from: (0, 0) };
         assert_eq!(tell_dpi((1200, 1800), &photo, &caps), (300, true));
         assert_eq!(tell_dpi((2400, 3600), &photo, &caps), (600, true));
         // Asked for a photo, sent the whole glass at 200.

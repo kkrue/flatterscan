@@ -31,6 +31,8 @@ but pictures from anywhere can be dropped into the window.
 
 - Pick the size, resolution, and color or B&W, then **Scan**. Each scan shows large, with
   a dashed box around what's kept: drag its sides, or draw a new one.
+- **Preview** takes a quick, coarse look at the whole glass. Draw a box around what you want, or use the one it
+  finds, and **Scan** does only that part, which is much faster on a slow scanner.
 - **Delay** gives you time to get to the scanner and hold a book down.
 - **Scan** starts over with an empty row. **Add Page** scans another one into it, for a PDF of several pages.
 - By itself it finds the edges, turns text upright and straightens. Each can be switched off.

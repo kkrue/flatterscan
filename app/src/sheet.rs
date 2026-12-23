@@ -81,7 +81,7 @@ pub fn look_at(img: &RgbImage, dpi: u32, auto: Auto) -> (Option<PageBox>, u32) {
 }
 
 /// The level box around a tilted one.
-fn level(b: &PageBox, size: (u32, u32)) -> PageBox {
+pub fn level(b: &PageBox, size: (u32, u32)) -> PageBox {
     let c = b.corners();
     let ends = |v: [f64; 4], most: f64| (v.iter().copied().fold(f64::MAX, f64::min).max(0.0), v.iter().copied().fold(0.0, f64::max).min(most));
     let (x0, x1) = ends(c.map(|p| p.0), size.0 as f64);

@@ -38,8 +38,10 @@ pub struct Caps {
 pub struct Opts {
     pub dpi: u32,
     pub color: bool,
-    /// Width and height from the glass's corner, in 300ths of an inch.
+    /// Width and height, in 300ths of an inch.
     pub area: (u32, u32),
+    /// Where that starts: from the left and the top of the glass.
+    pub from: (u32, u32),
 }
 
 // ---------------------------------------------------------------- finding it
@@ -211,7 +213,8 @@ pub async fn caps(url: &str) -> Result<Caps> {
 
 /// The scan request. Keep the order and the attributes: see the note at the top.
 fn settings_xml(c: &Caps, o: &Opts) -> String {
-    let (w, h) = (o.area.0.min(c.max_w), o.area.1.min(c.max_h));
+    let (x, y) = (o.from.0.min(c.max_w.saturating_sub(16)), o.from.1.min(c.max_h.saturating_sub(16)));
+    let (w, h) = (o.area.0.min(c.max_w - x), o.area.1.min(c.max_h - y));
     let color = if (o.color && c.color) || !c.gray { "RGB24" } else { "Grayscale8" };
     // The nearest resolution it offers.
     let dpi = c.dpis.iter().copied().min_by_key(|d| d.abs_diff(o.dpi)).unwrap_or(300);
@@ -219,7 +222,7 @@ fn settings_xml(c: &Caps, o: &Opts) -> String {
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?><scan:ScanSettings xmlns:scan=\"http://schemas.hp.com/imaging/escl/2011/05/03\" xmlns:pwg=\"http://www.pwg.org/schemas/2010/12/sm\">\
 <pwg:Version>2.0</pwg:Version><scan:Intent>TextAndGraphic</scan:Intent>\
 <pwg:ScanRegions pwg:MustHonor=\"true\"><pwg:ScanRegion><pwg:ContentRegionUnits>escl:ThreeHundredthsOfInches</pwg:ContentRegionUnits>\
-<pwg:Width>{w}</pwg:Width><pwg:Height>{h}</pwg:Height><pwg:XOffset>0</pwg:XOffset><pwg:YOffset>0</pwg:YOffset></pwg:ScanRegion></pwg:ScanRegions>\
+<pwg:Width>{w}</pwg:Width><pwg:Height>{h}</pwg:Height><pwg:XOffset>{x}</pwg:XOffset><pwg:YOffset>{y}</pwg:YOffset></pwg:ScanRegion></pwg:ScanRegions>\
 <pwg:DocumentFormat>image/jpeg</pwg:DocumentFormat><pwg:InputSource>Platen</pwg:InputSource><scan:ColorMode>{color}</scan:ColorMode>\
 <scan:XResolution>{dpi}</scan:XResolution><scan:YResolution>{dpi}</scan:YResolution></scan:ScanSettings>"
     )
@@ -365,8 +368,10 @@ Brother\\032X._uscan._tcp    TXT     \"txtvers=1\" \"rs=eSCL\" \"ty=Brother X se
 <s:Adf><s:XResolution>600</s:XResolution></s:Adf></s:ScannerCapabilities>";
         let c = parse_caps(x).unwrap();
         assert_eq!((c.name.as_str(), c.dpis.clone(), c.color, c.gray, c.max_h), ("Brother X", vec![100, 300], true, true, 3507));
-        let s = settings_xml(&c, &Opts { dpi: 300, color: false, area: (2480, 3508) });
+        let s = settings_xml(&c, &Opts { dpi: 300, color: false, area: (2480, 3508), from: (0, 0) });
         assert!(s.contains("<pwg:Width>2480</pwg:Width><pwg:Height>3507</pwg:Height><pwg:XOffset>0") && s.contains("Grayscale8") && s.contains("<scan:XResolution>300<"));
+        let s = settings_xml(&c, &Opts { dpi: 300, color: true, area: (1200, 900), from: (600, 1200) });
+        assert!(s.contains("<pwg:Width>1200</pwg:Width><pwg:Height>900</pwg:Height><pwg:XOffset>600</pwg:XOffset><pwg:YOffset>1200</pwg:YOffset>"));
         assert!(parse_caps("<s:ScannerCapabilities></s:ScannerCapabilities>").is_err());
     }
 }

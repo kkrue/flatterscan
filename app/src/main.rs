@@ -6,6 +6,7 @@ mod dialogs;
 mod export;
 mod gui;
 mod look;
+mod preview;
 mod scanner;
 mod sheet;
 mod store;

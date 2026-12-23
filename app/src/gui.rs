@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 use crate::crop::CropView;
 use crate::export::{self, Format};
 use crate::look;
+use crate::preview::Look;
 use crate::scanner::{Caps, Opts, Scanner};
 use crate::sheet::{turned, Auto, Sheet};
 use crate::store::{self, Join, Session, Settings, Source, State, SIZES};
@@ -68,6 +69,10 @@ pub struct App {
     /// When a delayed scan starts.
     start: Option<Instant>,
     scanning: bool,
+    /// A quick look at the whole glass, shown in place of the chosen scan.
+    look: Option<Look>,
+    /// It's the preview that's being scanned.
+    looking_first: bool,
     /// Set to cancel the scan going on.
     stop: Arc<AtomicBool>,
     adding: usize,
@@ -227,6 +232,8 @@ impl App {
             missed: HashMap::new(),
             start: None,
             scanning: false,
+            look: None,
+            looking_first: false,
             stop: Arc::default(),
             adding: 0,
             fresh: vec![],
@@ -288,6 +295,7 @@ impl App {
             return;
         }
         let Some(to) = (if back { self.ses.undo.pop() } else { self.ses.redo.pop() }) else { return };
+        self.close_look();
         let from = std::mem::replace(&mut self.now, to.clone());
         if back { self.ses.redo.push(from.clone()) } else { self.ses.undo.push(from.clone()) }
         self.put(to);
@@ -334,7 +342,13 @@ impl App {
     /// What answers now: scanners come and go as they're switched on and off.
     fn seen(&mut self, now: Vec<Scanner>) {
         // One typed in by hand is the one to use. And nothing changes in the middle of something.
-        if !self.set.address.trim().is_empty() || !self.idle() || (self.looking && self.list.is_empty()) {
+        if !self.idle() || (self.looking && self.list.is_empty()) {
+            return;
+        }
+        if !self.set.address.trim().is_empty() {
+            if let Some(s) = self.list.get(self.at).filter(|_| self.trouble.is_some()) {
+                self.work.check(s.url.clone());
+            }
             return;
         }
         let using = self.list.get(self.at).map(|s| s.url.clone());
@@ -389,12 +403,32 @@ impl App {
         let (Some(caps), Some(s)) = (self.caps.clone(), self.list.get(self.at)) else { return };
         self.scanning = true;
         self.stop = Arc::default();
-        let o = Opts { dpi: self.set.dpi, color: self.set.color, area: self.set.area((caps.max_w, caps.max_h)) };
-        self.work.scan(s.url.clone(), caps, o, self.auto(), self.set.white, self.set.level, self.stop.clone());
+        let mut o = Opts { dpi: self.set.dpi, color: self.set.color, area: self.set.area((caps.max_w, caps.max_h)), from: (0, 0) };
+        let mut look = self.look.clone();
+        match look.as_ref().and_then(|l| l.part(&caps)) {
+            Some((from, area)) => (o.from, o.area) = (from, area),
+            None => look = None,
+        }
+        self.work.scan(s.url.clone(), caps, o, look, self.auto(), self.set.white, self.set.level, self.stop.clone());
+    }
+
+    fn preview(&mut self) {
+        let (Some(caps), Some(s)) = (self.caps.clone(), self.list.get(self.at)) else { return };
+        (self.scanning, self.looking_first, self.stop) = (true, true, Arc::default());
+        self.work.preview(s.url.clone(), caps, self.set.color, self.auto(), self.stop.clone());
+        self.close_look();
+    }
+
+    fn close_look(&mut self) {
+        if let Some(l) = self.look.take() {
+            let _ = std::fs::remove_file(store::waiting().join(&l.sheet.file));
+            self.large = None;
+        }
     }
 
     /// A new scan or picture goes at the end of the row.
     fn arrived(&mut self, mut s: Sheet, small: RgbImage) {
+        self.close_look();
         (s.white, s.level, s.smooth) = (self.set.white, self.set.level, self.set.smooth);
         self.thumbs.insert(s.file.clone(), Thumb { base: small, made: None });
         self.fresh.push(s.file.clone());
@@ -538,9 +572,17 @@ impl App {
                 self.set.dpi = c.dpis.iter().copied().min_by_key(|d| d.abs_diff(self.set.dpi)).unwrap_or(self.set.dpi);
                 self.caps = Some(c);
             }
+            Msg::Cancelled if self.looking_first => (self.scanning, self.looking_first) = (false, false),
             Msg::Cancelled => {
                 self.scanning = false;
                 self.call_off();
+            }
+            Msg::Previewed(r) => {
+                (self.scanning, self.looking_first) = (false, false);
+                match r {
+                    Ok(l) => (self.look, self.large) = (Some(l), None),
+                    Err(e) => self.say(format!("{e:#}"), true),
+                }
             }
             Msg::Scanned(r) => {
                 self.scanning = false;
@@ -594,6 +636,13 @@ impl App {
                 self.taking = false;
                 self.edited(copy, seen, r);
             }
+            Msg::Edges(f, b) if self.look.as_ref().is_some_and(|l| l.sheet.file == f) => match b {
+                Some(b) => {
+                    let l = self.look.as_mut().unwrap();
+                    (l.sheet.area, l.found.0) = (Some(b), Some(b));
+                }
+                None => self.say("Couldn't tell where the edges are. Drag a box around it.", true),
+            },
             Msg::Edges(f, b) => match (b, self.ses.sheets.iter_mut().find(|s| s.file == f)) {
                 (Some(b), Some(s)) => {
                     s.area = Some(b);
@@ -763,15 +812,19 @@ impl App {
         egui::Grid::new("scan").num_columns(2).min_col_width(78.0).spacing([10.0, 8.0]).show(ui, |ui| {
             let rest = wide - 90.0;
             ui.label("Size");
-            egui::ComboBox::from_id_salt("size").selected_text(&self.set.size).width(rest).height(400.0).truncate().show_ui(ui, |ui| {
-                for s in SIZES {
-                    ui.selectable_value(&mut self.set.size, s.name.to_string(), s.name);
-                }
+            // The box on the preview says what to scan.
+            let boxed = self.look.as_ref().is_some_and(|l| l.sheet.area.is_some());
+            ui.add_enabled_ui(!boxed, |ui| {
+                egui::ComboBox::from_id_salt("size").selected_text(if boxed { "The box" } else { self.set.size.as_str() }).width(rest).height(400.0).truncate().show_ui(ui, |ui| {
+                    for s in SIZES {
+                        ui.selectable_value(&mut self.set.size, s.name.to_string(), s.name);
+                    }
+                });
             });
             ui.end_row();
             ui.label("");
             // Always there, so the rest doesn't jump about.
-            ui.add_enabled(self.set.can_lie(), egui::Checkbox::new(&mut self.set.sideways, "Lying sideways"));
+            ui.add_enabled(self.set.can_lie() && !boxed, egui::Checkbox::new(&mut self.set.sideways, "Lying sideways"));
             ui.end_row();
             ui.label("Resolution");
             let dpis = self.caps.as_ref().map(|c| c.dpis.clone()).unwrap_or_else(|| vec![self.set.dpi]);
@@ -815,8 +868,17 @@ impl App {
             Join::Stitch => ("Add Piece", "Scans the next piece and stitches it on"),
             _ => ("Add Page", "Scans another one into the row below. Scan starts a new row."),
         };
-        let ready = self.caps.is_some() && self.idle() && !self.ses.sheets.is_empty();
-        if ui.add_enabled_ui(ready, |ui| ui.add_sized([wide, 30.0], egui::Button::new(label))).inner.on_hover_text(tip).on_disabled_hover_text(tip).clicked() {
+        let ready = self.caps.is_some() && self.idle();
+        let (mut look, mut add) = (false, false);
+        ui.horizontal(|ui| {
+            let half = [(wide - ui.spacing().item_spacing.x) / 2.0, 30.0];
+            let t = "A quick look at the whole glass. Draw a box on it, and Scan does only what's in the box.";
+            look = ui.add_enabled_ui(ready, |ui| ui.add_sized(half, egui::Button::new("Preview"))).inner.on_hover_text(t).on_disabled_hover_text(t).clicked();
+            add = ui.add_enabled_ui(ready && !self.ses.sheets.is_empty(), |ui| ui.add_sized(half, egui::Button::new(label))).inner.on_hover_text(tip).on_disabled_hover_text(tip).clicked();
+        });
+        if look {
+            self.preview();
+        } else if add {
             self.begin(true);
         }
     }
@@ -1015,6 +1077,7 @@ impl App {
         const WIDE: f32 = 100.0;
         let ctx = ui.ctx().clone();
         let mut put: Option<(usize, usize)> = None;
+        let mut shut = false;
         ui.horizontal_top(|ui| {
             let room = ui.available_width() - 92.0;
             ui.allocate_ui(Vec2::new(room, TALL + 34.0), |ui| {
@@ -1054,6 +1117,7 @@ impl App {
                             p.text(rect.center_bottom() - Vec2::new(0.0, 9.0), egui::Align2::CENTER_CENTER, (i + 1).to_string(), egui::FontId::proportional(13.0), Color32::WHITE);
                             if r.clicked() || r.drag_started() {
                                 self.pick = i;
+                                shut = true;
                             }
                             if r.drag_started() {
                                 self.drag = Some(i);
@@ -1064,7 +1128,7 @@ impl App {
                                 self.show_picked = false;
                             }
                         }
-                        if self.scanning || self.adding > 0 {
+                        if (self.scanning && !self.looking_first) || self.adding > 0 {
                             let (rect, _) = ui.allocate_exact_size(Vec2::new(WIDE, TALL), Sense::hover());
                             ui.put(egui::Rect::from_center_size(rect.center(), Vec2::splat(28.0)), egui::Spinner::new().size(28.0));
                         }
@@ -1101,6 +1165,10 @@ impl App {
                 });
             });
         });
+        // Not while a scan still needs it.
+        if shut && self.idle() {
+            self.close_look();
+        }
         if !ctx.input(|i| i.pointer.any_down()) {
             self.drag = None;
         }
@@ -1116,18 +1184,22 @@ impl App {
 
     fn middle(&mut self, ui: &mut egui::Ui) {
         // Along the top: what can be done with it.
-        let have = self.pick < self.ses.sheets.len();
-        let (mut edges, mut whole, mut edit) = (false, false, false);
+        let looking = self.look.is_some();
+        let have = looking || self.pick < self.ses.sheets.len();
+        let (mut edges, mut whole, mut edit, mut close) = (false, false, false, false);
         ui.horizontal(|ui| {
             ui.add_space(44.0);
             edges = ui.add_enabled(have, egui::Button::new("Find Edges")).clicked();
-            let cropped = self.ses.sheets.get(self.pick).is_some_and(|s| s.area.is_some());
-            whole = ui.add_enabled(cropped, egui::Button::new("Don't Crop")).clicked();
+            let cropped = self.look.as_ref().map(|l| &l.sheet).or(self.ses.sheets.get(self.pick)).is_some_and(|s| s.area.is_some());
+            whole = ui.add_enabled(cropped, egui::Button::new(if looking { "No Box" } else { "Don't Crop" })).clicked();
+            if looking {
+                close = ui.add_enabled(self.idle(), egui::Button::new("Close Preview")).clicked();
+            }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.add_space(4.0);
 let app = if self.set.editor.exists() { self.set.editor.file_stem().unwrap_or_default().to_string_lossy().into_owned() } else { "the app chosen in Settings".into() };
                 let tip = format!("Opens it in {app}. Save it there under the same name, and it's replaced here.");
-                edit = ui.add_enabled(have && self.idle(), egui::Button::new("Edit")).on_hover_text(tip).clicked();
+                edit = ui.add_enabled(have && !looking && self.idle(), egui::Button::new("Edit")).on_hover_text(tip).clicked();
                 let on: Vec<&str> = [(self.set.white, "Whiten"), (self.set.smooth, "Descreen"), (self.set.join == Join::Flatten, "Flatten"), (self.set.join == Join::Split, "Split"), (self.set.join == Join::Stitch, "Stitch")].iter().filter(|o| o.0).map(|o| o.1).collect();
                 if ui.add(egui::Button::new("Options…").selected(self.options)).clicked() {
                     self.options = !self.options;
@@ -1153,7 +1225,15 @@ let app = if self.set.editor.exists() { self.set.editor.file_stem().unwrap_or_de
             big(ui, format!("{left}"), (page.height() * 0.6).min(420.0));
             return;
         }
-        let Some(before) = self.ses.sheets.get(self.pick).cloned() else {
+        if close {
+            self.close_look();
+        }
+        let looking = self.look.is_some();
+        if self.looking_first {
+            big(ui, "Taking a quick look…".into(), 18.0);
+            return;
+        }
+        let Some(before) = self.look.as_ref().map(|l| &l.sheet).or(self.ses.sheets.get(self.pick)).cloned() else {
             big(ui, if self.scanning { "Scanning…".into() } else { "Put something face down on the glass and click Scan.".into() }, 18.0);
             return;
         };
@@ -1206,7 +1286,7 @@ let app = if self.set.editor.exists() { self.set.editor.file_stem().unwrap_or_de
         let mut view = part(ui, page);
         match &l.made {
             Some((_, t)) if page.width() > 60.0 && page.height() > 60.0 => {
-                self.crop.show(&mut view, page.size(), t, s.size, (s.turn, s.mirror), s.dpi as f64, l.focus, &mut s.area);
+                self.crop.show(&mut view, page.size(), t, s.size, (s.turn, s.mirror), s.dpi as f64, l.focus.filter(|_| !looking), &mut s.area);
             }
             _ => {
                 view.centered_and_justified(|ui| ui.spinner());
@@ -1224,7 +1304,12 @@ let app = if self.set.editor.exists() { self.set.editor.file_stem().unwrap_or_de
                 });
             } else {
                 let (w, h) = s.mm();
-                ui.label(RichText::new(format!("{w:.0} × {h:.0} mm, {} dpi", s.dpi)).small().color(look::SOFT));
+                let text = match (looking, s.area) {
+                    (true, Some(_)) => format!("Preview. Scan takes only the box: {w:.0} × {h:.0} mm"),
+                    (true, None) => "Preview. Drag a box around what you want to scan.".into(),
+                    _ => format!("{w:.0} × {h:.0} mm, {} dpi", s.dpi),
+                };
+                ui.label(RichText::new(text).small().color(look::SOFT));
             }
         });
 
@@ -1232,7 +1317,11 @@ let app = if self.set.editor.exists() { self.set.editor.file_stem().unwrap_or_de
             lens(ui.ctx(), self.large.as_mut().unwrap(), &s, self.crop.over);
         }
         if s != before {
-            self.ses.sheets[self.pick] = s.clone();
+            match &mut self.look {
+                Some(_) if self.scanning => {}
+                Some(l) => l.sheet = s.clone(),
+                None => self.ses.sheets[self.pick] = s.clone(),
+            }
         }
         if edges {
             self.work.edges(s.file.clone(), s.dpi);
@@ -1250,6 +1339,8 @@ let app = if self.set.editor.exists() { self.set.editor.file_stem().unwrap_or_de
             }
             if self.scanning {
                 self.stop.store(true, Ordering::Relaxed);
+            } else {
+                self.close_look();
             }
         }
         if ctx.wants_keyboard_input() {
@@ -1261,7 +1352,7 @@ let app = if self.set.editor.exists() { self.set.editor.file_stem().unwrap_or_de
         } else if z(egui::Modifiers::COMMAND) {
             self.step(true);
         }
-        if self.ses.sheets.is_empty() {
+        if self.ses.sheets.is_empty() || self.look.is_some() {
             return;
         }
         let (left, right, del) = ctx.input(|i| (i.key_pressed(egui::Key::ArrowLeft), i.key_pressed(egui::Key::ArrowRight), i.key_pressed(egui::Key::Delete) || i.key_pressed(egui::Key::Backspace)));
