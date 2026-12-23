@@ -39,7 +39,9 @@ but pictures from anywhere can be dropped into the window.
 - **Save** makes numbered pictures (`Trip-001.jpg`, `Trip-002.jpg`...) or one PDF of them all.
   You choose the prefix; the number counts on, and Reset starts it at 1. Nothing is ever
   overwritten: taken numbers are skipped.
-- **Bring Back** undoes the last delete or edit, or the clearing of the row by a save or a new scan.
+- **Undo** and **Redo** step through every change to the row: scans, crops, turns, deletes, saves, options,
+  edits. They're kept if you quit. Undoing a save leaves the saved files alone.
+- The Delete key removes the chosen scan from the row.
 
 ## Photos
 

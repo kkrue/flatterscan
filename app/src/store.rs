@@ -113,12 +113,27 @@ impl Settings {
 #[serde(default)]
 pub struct Session {
     pub sheets: Vec<Sheet>,
-    /// Saved or deleted groups that can still be brought back, and where they were.
+    /// Only in older files: groups that Bring Back would have put in the row.
+    #[serde(skip_serializing)]
     pub gone: Vec<Gone>,
+    /// Earlier states, the latest last, and those undone, the next one last.
+    pub undo: Vec<State>,
+    pub redo: Vec<State>,
     /// What was made from what, so it can be taken back or added to.
     pub sources: Vec<Source>,
     /// Scans opened in another app.
     pub edits: Vec<Edit>,
+}
+
+/// Everything Undo puts back: the row, and the options that shaped it.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct State {
+    pub sheets: Vec<Sheet>,
+    pub sources: Vec<Source>,
+    pub join: Join,
+    pub white: bool,
+    pub level: f32,
+    pub smooth: bool,
 }
 
 /// Scans that were flattened, split or stitched, and what came of it.
@@ -147,9 +162,17 @@ pub fn stamp(p: &Path) -> Option<(std::time::SystemTime, u64)> {
     Some((m.modified().ok()?, m.len()))
 }
 
+/// The file of every scan that's in the row or that Undo or Redo could put there.
+fn known(s: &Session) -> std::collections::HashSet<String> {
+    let steps = s.undo.iter().chain(&s.redo);
+    let rows = steps.clone().map(|t| &t.sheets).chain([&s.sheets]);
+    let raws = steps.map(|t| &t.sources).chain([&s.sources]).flatten().flat_map(|o| &o.raws);
+    rows.flatten().chain(raws).map(|x| x.file.clone()).collect()
+}
+
 /// Forgets the copies whose scans are gone for good.
-pub fn tidy_edits(s: &mut Session) {
-    let known: std::collections::HashSet<&String> = s.sheets.iter().chain(s.gone.iter().flat_map(|g| &g.sheets)).map(|x| &x.file).collect();
+fn tidy_edits(s: &mut Session) {
+    let known = known(s);
     let (keep, out): (Vec<Edit>, Vec<Edit>) = s.edits.iter().cloned().partition(|e| e.copy.is_file() && (known.contains(&e.from.file) || e.now.as_ref().is_some_and(|n| known.contains(n))));
     for e in out {
         let _ = std::fs::remove_file(&e.copy);
@@ -218,20 +241,24 @@ pub fn keep_settings(s: &Settings) -> Result<()> {
 }
 
 pub fn session() -> Session {
-    let known = dir().join("session.json").is_file();
+    let listed = dir().join("session.json").is_file();
     let mut s: Session = load("session.json");
     let readable = dir().join("session.json").is_file();
+    let set = settings();
+    for g in std::mem::take(&mut s.gone) {
+        s.undo.push(State { sheets: g.sheets, join: Join::None, white: set.white, level: set.level, smooth: set.smooth, ..Default::default() });
+    }
     let there = |x: &Sheet| waiting().join(&x.file).is_file();
     s.sheets.retain(there);
-    s.gone.iter_mut().for_each(|g| g.sheets.retain(there));
-    s.gone.retain(|g| !g.sheets.is_empty());
+    s.sources.retain(|o| o.raws.iter().all(there));
+    let whole = |t: &State| t.sheets.iter().all(there) && t.sources.iter().all(|o| o.raws.iter().all(there));
+    s.undo.retain(whole);
+    s.redo.retain(whole);
     tidy_edits(&mut s);
-    let live: std::collections::HashSet<String> = s.sheets.iter().chain(s.gone.iter().flat_map(|g| &g.sheets)).map(|x| x.file.clone()).collect();
-    s.sources.retain(|o| o.raws.iter().all(there) && o.made.iter().any(|f| live.contains(f)));
     // Clear out scans nothing refers to any more. Not if the list itself is missing or
     // couldn't be read: then those files may be all there is.
-    if known && readable {
-        let used: std::collections::HashSet<&String> = live.iter().chain(s.sources.iter().flat_map(|o| o.raws.iter().map(|x| &x.file))).collect();
+    if listed && readable {
+        let used = known(&s);
         for f in std::fs::read_dir(waiting()).into_iter().flatten().flatten() {
             if !used.contains(&f.file_name().to_string_lossy().into_owned()) {
                 let _ = std::fs::remove_file(f.path());
@@ -250,12 +277,6 @@ pub fn new_file(ext: &str) -> Result<PathBuf> {
     std::fs::create_dir_all(waiting())?;
     let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_micros()).unwrap_or(0);
     Ok((0..).map(|n| waiting().join(format!("{}.{ext}", t + n))).find(|p| !p.exists()).unwrap())
-}
-
-pub fn forget(file: &str) {
-    if Path::new(file).components().count() == 1 {
-        let _ = std::fs::remove_file(waiting().join(file));
-    }
 }
 
 #[cfg(test)]
@@ -281,7 +302,6 @@ mod tests {
         let one = r#"{"file":"a.jpg","size":[1,2],"dpi":300,"turn":0,"area":null,"white":false,"level":0.4}"#;
         let s: Session = serde_json::from_str(&format!(r#"{{"sheets":[{one}],"gone":[[3,[{one}]]]}}"#)).unwrap();
         assert_eq!((s.sheets.len(), s.gone[0].at, s.gone[0].sheets.len()), (1, 3, 1));
-        assert_eq!(serde_json::from_str::<Session>(&serde_json::to_string(&s).unwrap()).unwrap(), s);
     }
 
     #[test]
