@@ -21,6 +21,9 @@ pub struct Sheet {
     pub white: bool,
     /// How much fades along with the paper, 0 to 1.
     pub level: f32,
+    /// Looks like an open book.
+    #[serde(default)]
+    pub spread: bool,
 }
 
 /// What to do to a fresh scan without being asked.
@@ -130,14 +133,14 @@ mod tests {
 
     #[test]
     fn remembered() {
-        let s = Sheet { file: "a.jpg".into(), size: (10, 20), dpi: 300, turn: 90, area: Some(PageBox { x: 1.0, y: 2.0, w: 3.0, h: 4.0, angle: 0.5 }), white: true, level: 0.4 };
+        let s = Sheet { file: "a.jpg".into(), size: (10, 20), dpi: 300, turn: 90, area: Some(PageBox { x: 1.0, y: 2.0, w: 3.0, h: 4.0, angle: 0.5 }), white: true, level: 0.4, spread: true };
         assert_eq!(serde_json::from_str::<Sheet>(&serde_json::to_string(&s).unwrap()).unwrap(), s);
     }
 
     #[test]
     fn smaller_copy_cuts_the_same_part() {
         let img = RgbImage::from_fn(800, 600, |x, y| image::Rgb([if x > 400 && y > 300 { 255 } else { 0 }; 3]));
-        let s = Sheet { file: String::new(), size: (800, 600), dpi: 100, turn: 0, area: Some(PageBox { x: 600.0, y: 450.0, w: 300.0, h: 200.0, angle: 0.0 }), white: false, level: 0.0 };
+        let s = Sheet { file: String::new(), size: (800, 600), dpi: 100, turn: 0, area: Some(PageBox { x: 600.0, y: 450.0, w: 300.0, h: 200.0, angle: 0.0 }), white: false, level: 0.0, spread: false };
         assert_eq!(s.cut(&img).dimensions(), (300, 200));
         let small = s.cut(&imageops::thumbnail(&img, 400, 300));
         assert_eq!(small.dimensions(), (150, 100));

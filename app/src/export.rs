@@ -91,7 +91,8 @@ fn cut(file: &Path, s: &Sheet, turn: u32) -> Result<DynamicImage> {
     Ok(like(out, gray))
 }
 
-fn like(img: RgbImage, gray: bool) -> DynamicImage {
+/// In gray if it came from something gray.
+pub fn like(img: RgbImage, gray: bool) -> DynamicImage {
     let img = DynamicImage::ImageRgb8(img);
     if gray { DynamicImage::ImageLuma8(img.into_luma8()) } else { img }
 }
@@ -130,12 +131,15 @@ fn picture(file: &Path, s: &Sheet, f: Format) -> Result<Vec<u8>> {
         }
         return jpeg(&cut(file, s, s.turn)?, s.dpi);
     }
-    let img = cut(file, s, s.turn)?;
+    png(&cut(file, s, s.turn)?, s.dpi)
+}
+
+pub fn png(img: &DynamicImage, dpi: u32) -> Result<Vec<u8>> {
     let mut out = vec![];
     let mut e = png::Encoder::new(&mut out, img.width(), img.height());
     e.set_color(if img.color().has_color() { png::ColorType::Rgb } else { png::ColorType::Grayscale });
     e.set_depth(png::BitDepth::Eight);
-    let per_metre = (s.dpi as f64 / 0.0254).round() as u32;
+    let per_metre = (dpi as f64 / 0.0254).round() as u32;
     e.set_pixel_dims(Some(png::PixelDimensions { xppu: per_metre, yppu: per_metre, unit: png::Unit::Meter }));
     let mut w = e.write_header()?;
     w.write_image_data(img.as_bytes())?;
@@ -203,7 +207,7 @@ mod tests {
         let img = RgbImage::from_fn(400, 300, |x, _| image::Rgb([if x < 200 { 220 } else { 30 }, 80, 80]));
         let raw = jpeg(&like(img, false), 200).unwrap();
         std::fs::write(wait.join("a.jpg"), &raw).unwrap();
-        let a = Sheet { file: "a.jpg".into(), size: (400, 300), dpi: 200, turn: 0, area: None, white: false, level: 0.4 };
+        let a = Sheet { file: "a.jpg".into(), size: (400, 300), dpi: 200, turn: 0, area: None, white: false, level: 0.4, spread: false };
         let b = Sheet { turn: 90, area: Some(PageBox { x: 100.0, y: 100.0, w: 120.0, h: 60.0, angle: 0.0 }), ..a.clone() };
         std::fs::write(out.join("Trip 002.jpg"), b"mine").unwrap();
         let (made, next) = save(&wait, &[a.clone(), b.clone()], &out, "Trip ", 1, Format::Jpeg).unwrap();
@@ -221,7 +225,7 @@ mod tests {
         let (made, next) = save(&wait, &[a, b], &out, "x", 9, Format::Pdf).unwrap();
         assert_eq!((made.len(), next), (1, 10));
         // One bad page: nothing is left behind.
-        let bad = Sheet { file: "none.jpg".into(), size: (1, 1), dpi: 200, turn: 0, area: None, white: false, level: 0.0 };
+        let bad = Sheet { file: "none.jpg".into(), size: (1, 1), dpi: 200, turn: 0, area: None, white: false, level: 0.0, spread: false };
         let good = Sheet { file: "a.jpg".into(), size: (400, 300), ..bad.clone() };
         assert!(save(&wait, &[good, bad], &out, "z", 1, Format::Jpeg).is_err());
         assert!(!out.join("z001.jpg").exists());

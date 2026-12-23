@@ -3,7 +3,7 @@
 
 use eframe::egui::{self, Color32, RichText, Sense, Stroke, Vec2};
 use image::RgbImage;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -12,8 +12,8 @@ use crate::export::{self, Format};
 use crate::look;
 use crate::scanner::{Caps, Opts, Scanner};
 use crate::sheet::{turned, Auto, Sheet};
-use crate::store::{self, Session, Settings, SIZES};
-use crate::work::{Msg, Work};
+use crate::store::{self, Gone, Session, Settings, SIZES};
+use crate::work::{Made, Msg, Work};
 
 /// A small picture for the row, and what it was made from.
 struct Thumb {
@@ -35,6 +35,12 @@ pub struct App {
     kept: Settings,
     ses: Session,
     pick: usize,
+    /// Chosen along with it, for Stitch and the like.
+    also: HashSet<String>,
+    /// Where a Shift-click counts from.
+    anchor: usize,
+    /// The long job going on, if any.
+    busy: Option<&'static str>,
     thumbs: HashMap<String, Thumb>,
     large: Option<Large>,
     crop: CropView,
@@ -84,12 +90,15 @@ impl App {
         let (set, ses) = (store::settings(), store::session());
         let work = Work::new(cc.egui_ctx.clone());
         work.find(set.address.clone());
-        work.small(ses.sheets.iter().chain(ses.gone.iter().flat_map(|g| &g.1)).map(|s| s.file.clone()).collect());
+        work.small(ses.sheets.iter().chain(ses.gone.iter().flat_map(|g| &g.sheets)).map(|s| s.file.clone()).collect());
         App {
             work,
             kept: set.clone(),
             set,
             pick: ses.sheets.len().saturating_sub(1),
+            also: HashSet::new(),
+            anchor: ses.sheets.len().saturating_sub(1),
+            busy: None,
             ses,
             thumbs: HashMap::new(),
             large: None,
@@ -110,7 +119,9 @@ impl App {
     }
 
     fn say(&mut self, text: impl Into<String>, bad: bool) {
-        self.note = Some((text.into(), bad, Instant::now()));
+        let text = text.into();
+        let first: String = text.chars().take(1).flat_map(char::to_uppercase).collect();
+        self.note = Some((first + text.get(1..).unwrap_or(""), bad, Instant::now()));
     }
 
     fn auto(&self) -> Auto {
@@ -145,10 +156,10 @@ impl App {
     }
 
     /// Puts scans aside so they can be brought back; only the last few groups are kept.
-    fn put_aside(&mut self, at: usize, sheets: Vec<Sheet>) {
-        self.ses.gone.push((at, sheets));
+    fn put_aside(&mut self, at: usize, sheets: Vec<Sheet>, made: Vec<String>) {
+        self.ses.gone.push(Gone { at, sheets, made });
         while self.ses.gone.len() > 5 {
-            for s in self.ses.gone.remove(0).1 {
+            for s in self.ses.gone.remove(0).sheets {
                 store::forget(&s.file);
                 self.thumbs.remove(&s.file);
             }
@@ -156,17 +167,28 @@ impl App {
     }
 
     fn bring_back(&mut self) {
-        let Some((at, sheets)) = self.ses.gone.pop() else { return };
+        let Some(Gone { at, sheets, made }) = self.ses.gone.pop() else { return };
+        // Undoing a stitch or the like: the pieces come back, the result goes.
+        self.ses.sheets.retain(|s| !made.contains(&s.file));
+        for f in made {
+            store::forget(&f);
+            self.thumbs.remove(&f);
+        }
         let at = at.min(self.ses.sheets.len());
+        self.also.clear();
         self.ses.sheets.splice(at..at, sheets);
-        self.pick = at;
+        (self.pick, self.anchor) = (at, at);
         self.show_picked = true;
         self.keep();
     }
 
     fn delete(&mut self, i: usize) {
-        let s = self.ses.sheets.remove(i);
-        self.put_aside(i, vec![s]);
+        // Everything chosen goes, not just the one shown.
+        let shown = self.ses.sheets[i].file.clone();
+        let (out, rest): (Vec<Sheet>, Vec<Sheet>) = std::mem::take(&mut self.ses.sheets).into_iter().partition(|s| s.file == shown || self.also.contains(&s.file));
+        self.ses.sheets = rest;
+        self.put_aside(i, out, vec![]);
+        self.also.clear();
         self.pick = self.pick.min(self.ses.sheets.len().saturating_sub(1));
         self.keep();
     }
@@ -200,12 +222,13 @@ impl App {
                         match instead_of.and_then(|f| self.ses.sheets.iter().position(|x| x.file == f)) {
                             Some(i) => {
                                 let old = std::mem::replace(&mut self.ses.sheets[i], s);
-                                self.put_aside(i + 1, vec![old]);
-                                self.pick = i;
+                                self.put_aside(i + 1, vec![old], vec![]);
+                                (self.pick, self.anchor) = (i, i);
                             }
                             None => {
                                 self.ses.sheets.push(s);
                                 self.pick = self.ses.sheets.len() - 1;
+                        (self.anchor, _) = (self.pick, self.also.clear());
                             }
                         }
                         self.show_picked = true;
@@ -222,6 +245,7 @@ impl App {
                         self.thumbs.insert(s.file.clone(), Thumb { base: small, made: None });
                         self.ses.sheets.push(s);
                         self.pick = self.ses.sheets.len() - 1;
+                        (self.anchor, _) = (self.pick, self.also.clear());
                         self.show_picked = true;
                         self.keep();
                     }
@@ -256,7 +280,8 @@ impl App {
                         let all: Vec<Sheet> = all;
                         self.ses.sheets = rest;
                         let n = all.len();
-                        self.put_aside(0, all);
+                        self.put_aside(0, all, vec![]);
+                        self.also.clear();
                         (self.pick, self.large) = (0, None);
                         self.keep();
                         let name = |p: &Path| p.file_name().unwrap_or_default().to_string_lossy().into_owned();
@@ -273,7 +298,80 @@ impl App {
                 }
             }
             Msg::Folder(p) => self.set.folder = p,
+            Msg::Made(r) => {
+                self.busy = None;
+                match r {
+                    Ok(m) => self.made(m),
+                    Err(e) => self.say(format!("{e:#}"), true),
+                }
+            }
         }
+    }
+
+    /// Results take the place of the scans they were made from.
+    fn made(&mut self, m: Made) {
+        let at = self.ses.sheets.iter().position(|s| m.used.contains(&s.file)).unwrap_or(self.ses.sheets.len());
+        let (used, mut rest): (Vec<Sheet>, Vec<Sheet>) = std::mem::take(&mut self.ses.sheets).into_iter().partition(|s| m.used.contains(&s.file));
+        let files = m.sheets.iter().map(|(s, _)| s.file.clone()).collect();
+        let mut new = vec![];
+        for (s, small) in m.sheets {
+            self.thumbs.insert(s.file.clone(), Thumb { base: small, made: None });
+            new.push(s);
+        }
+        rest.splice(at..at, new);
+        self.ses.sheets = rest;
+        self.put_aside(at, used, files);
+        self.also.clear();
+        (self.pick, self.anchor, self.show_picked) = (at, at, true);
+        self.keep();
+        if !m.notes.is_empty() {
+            self.say(m.notes.join("\n"), true);
+        }
+    }
+
+    /// The chosen scans, in the row's order.
+    fn chosen(&self) -> Vec<Sheet> {
+        self.ses.sheets.iter().enumerate().filter(|(i, s)| *i == self.pick || self.also.contains(&s.file)).map(|(_, s)| s.clone()).collect()
+    }
+
+    /// What FlatterScan is for: books, big things in pieces, a glass full of photos.
+    fn tools(&mut self, ui: &mut egui::Ui) {
+        let all = self.chosen();
+        let n = all.len();
+        let free = self.busy.is_none() && !self.saving && !self.scanning;
+        let blue = Color32::from_rgb(0, 98, 190);
+        ui.horizontal_wrapped(|ui| {
+            let mut b = egui::Button::new("Flatten Book");
+            if n <= 2 && all.iter().all(|s| s.spread) {
+                b = b.fill(blue);
+            }
+            let tip = "Two flat pages from a scan of an open book. A second scan with the book turned around takes the glare out; it's found by itself if it's in the row.";
+            if ui.add_enabled(free && (n == 1 || n == 2), b).on_hover_text(tip).on_disabled_hover_text(tip).clicked() {
+                self.busy = Some("Flattening…");
+                let others = if n == 1 { self.ses.sheets.iter().filter(|s| s.file != all[0].file).cloned().collect() } else { vec![] };
+                self.work.book(all[0].clone(), all.get(1).cloned(), others);
+            }
+            let mut b = egui::Button::new(if n > 1 { format!("Stitch {n}") } else { "Stitch".into() });
+            if n > 1 && !all.iter().any(|s| s.spread) {
+                b = b.fill(blue);
+            }
+            let tip = "Joins overlapping pieces of something too big for the glass. Click the first piece in the row below, then Shift-click the last.";
+            if ui.add_enabled(free && n > 1, b).on_hover_text(tip).on_disabled_hover_text(tip).clicked() {
+                self.busy = Some("Stitching…");
+                self.work.stitch(all.clone());
+            }
+            let label = if n > 1 { format!("Split Photos on {n}") } else { "Split Photos".into() };
+            if ui.add_enabled(free, egui::Button::new(label)).on_hover_text("A glass full of photos: one straightened picture each").clicked() {
+                self.busy = Some("Splitting…");
+                self.work.split(all);
+            }
+            if let Some(b) = self.busy {
+                ui.spinner();
+                ui.label(b);
+            } else if n > 1 {
+                ui.label(format!("{n} chosen"));
+            }
+        });
     }
 
     // ------------------------------------------------------------ left: settings
@@ -346,7 +444,7 @@ impl App {
             ui.end_row();
         });
         ui.add_space(4.0);
-        let ready = self.caps.is_some() && !self.scanning && !self.saving;
+        let ready = self.caps.is_some() && !self.scanning && !self.saving && self.busy.is_none();
         let label = if self.scanning { "Scanning…" } else { "Scan" };
         if main_button(ui, ready, label, wide, 42.0) {
             self.scan(None);
@@ -412,7 +510,7 @@ impl App {
             (_, n, Format::Pdf) => format!("Save PDF, {}", count(n, "page")),
             (_, n, _) => format!("Save {}", count(n, "Picture")),
         };
-        let ok = n > 0 && !self.saving && !self.scanning && self.adding == 0;
+        let ok = n > 0 && !self.saving && !self.scanning && self.adding == 0 && self.busy.is_none();
         if main_button(ui, ok, &label, wide, 38.0) {
             self.saving = true;
             self.going = self.ses.sheets.iter().map(|s| s.file.clone()).collect();
@@ -442,7 +540,10 @@ impl App {
                             middles.push(rect.center().x);
                             let p = ui.painter();
                             let on = i == self.pick;
-                            if on {
+                            if self.also.contains(&s.file) && !on {
+                                p.rect_filled(rect, 5.0, Color32::from_rgb(0, 62, 120));
+                                p.rect_stroke(rect, 5.0, Stroke::new(2.0_f32, Color32::from_rgb(130, 196, 255)), egui::StrokeKind::Inside);
+                            } else if on {
                                 p.rect_filled(rect, 5.0, Color32::from_rgb(0, 98, 190));
                             } else if r.hovered() {
                                 p.rect_filled(rect, 5.0, Color32::from_rgb(58, 63, 74));
@@ -465,8 +566,32 @@ impl App {
                                 }
                             }
                             p.text(rect.center_bottom() - Vec2::new(0.0, 9.0), egui::Align2::CENTER_CENTER, (i + 1).to_string(), egui::FontId::proportional(13.0), Color32::WHITE);
-                            if r.clicked() || r.drag_started() {
-                                self.pick = i;
+                            if r.clicked() {
+                                let (shift, command) = ctx.input(|i| (i.modifiers.shift, i.modifiers.command));
+                                if shift {
+                                    let (a, b) = (self.anchor.min(i), self.anchor.max(i));
+                                    self.also = self.ses.sheets.iter().take(b + 1).skip(a).map(|s| s.file.clone()).collect();
+                                } else if command && i != self.pick {
+                                    // One more, or one less.
+                                    if let Some(now) = self.ses.sheets.get(self.pick) {
+                                        self.also.insert(now.file.clone());
+                                    }
+                                    if !self.also.remove(&s.file) {
+                                        self.also.insert(s.file.clone());
+                                    }
+                                } else {
+                                    self.also.clear();
+                                }
+                                if !command || self.also.contains(&s.file) {
+                                    self.pick = i;
+                                }
+                                if !shift {
+                                    self.anchor = i;
+                                }
+                            }
+                            if r.drag_started() {
+                                self.also.clear();
+                                (self.pick, self.anchor) = (i, i);
                             }
                             if r.drag_started() {
                                 self.drag = Some(i);
@@ -501,8 +626,8 @@ impl App {
                 });
             });
             if back {
-                let n = self.ses.gone.last().map(|g| g.1.len()).unwrap_or(0);
-                if ui.add(egui::Button::new(format!("Bring Back {n}")).min_size(Vec2::new(110.0, 30.0))).on_hover_text("Puts back what was last saved or deleted").clicked() {
+                let n = self.ses.gone.last().map(|g| g.sheets.len()).unwrap_or(0);
+                if ui.add_enabled(self.busy.is_none() && !self.saving, egui::Button::new(format!("Bring Back {n}")).min_size(Vec2::new(110.0, 30.0))).on_hover_text("Undoes the last save, delete, flatten, stitch or split").clicked() {
                     self.bring_back();
                 }
             }
@@ -513,7 +638,7 @@ impl App {
         if let Some((from, to)) = put {
             let s = self.ses.sheets.remove(from);
             self.ses.sheets.insert(to, s);
-            self.pick = to;
+            (self.pick, self.anchor) = (to, to);
             self.keep();
         }
     }
@@ -547,13 +672,15 @@ impl App {
                 ui.add(egui::Slider::new(&mut s.level, 0.0..=1.0).show_value(false)).on_hover_text("Further right, more of what's faint goes");
             }
             ui.separator();
-            let free = self.caps.is_some() && !self.scanning && !self.saving;
+            let idle = !self.saving && self.busy.is_none();
+            let free = self.caps.is_some() && !self.scanning && idle;
             again = ui.add_enabled(free, egui::Button::new("Scan Again")).on_hover_text("Scan this one again, in its place").clicked();
-            delete = ui.add_enabled(!self.saving, egui::Button::new("Delete")).clicked();
+            delete = ui.add_enabled(idle, egui::Button::new("Delete")).clicked();
             ui.separator();
             let (w, h) = s.mm();
             ui.label(format!("{w:.0} × {h:.0} mm, {} dpi", s.dpi));
         });
+        self.tools(ui);
         ui.add_space(2.0);
 
         // Load it if it isn't the one shown.
@@ -621,13 +748,15 @@ impl App {
         let (left, right, del) = ctx.input(|i| (i.key_pressed(egui::Key::ArrowLeft), i.key_pressed(egui::Key::ArrowRight), i.key_pressed(egui::Key::Delete) || i.key_pressed(egui::Key::Backspace)));
         if left && self.pick > 0 {
             self.pick -= 1;
+            (self.anchor, _) = (self.pick, self.also.clear());
             self.show_picked = true;
         }
         if right && self.pick + 1 < self.ses.sheets.len() {
             self.pick += 1;
+            (self.anchor, _) = (self.pick, self.also.clear());
             self.show_picked = true;
         }
-        if del && !self.saving {
+        if del && !self.saving && self.busy.is_none() {
             self.delete(self.pick);
         }
     }
@@ -640,7 +769,7 @@ impl App {
             self.note = None;
             return;
         }
-        egui::Area::new("note".into()).anchor(egui::Align2::CENTER_TOP, Vec2::new(0.0, 52.0)).order(egui::Order::Foreground).interactable(false).show(ctx, |ui| {
+        egui::Area::new("note".into()).anchor(egui::Align2::CENTER_TOP, Vec2::new(0.0, 84.0)).order(egui::Order::Foreground).interactable(false).show(ctx, |ui| {
             egui::Frame::window(ui.style()).show(ui, |ui| {
                 ui.set_max_width(460.0);
                 ui.label(RichText::new(text).size(15.0).color(if *bad { look::ORANGE } else { Color32::WHITE }));

@@ -7,6 +7,8 @@ Agreed order (Dec 22, 2026). Each step waits for a go-ahead.
 - [x] Stitch: overlapping pieces of a map or big page, any order or rotation (Dec 22, 2026; first real test a calendar page in four pieces)
 - [ ] Stitch: nudge a piece by hand; crop by hand
 - [x] Scanner window (app/, Dec 22, 2026): size, resolution, color/B&W, preview with crop box, row of scans, upright, straighten, whiten paper, numbered names, JPEG/PNG/one PDF
+- [x] Flatten Book, Stitch and Split Photos in the scanner window (Dec 22, 2026)
+- [ ] Look through Epson Scan's controls (list coming from the Epson chat) for anything worth having
 - [ ] Scanner window: try it on the real scanner, photo sizes and 600 dpi especially
 - [ ] Scanner window: 1200 x 1200 dpi on the Brother (Kurt, Dec 22, 2026; not yet, waits for his go). Over eSCL it only offers 100 to 600, so this needs Brother's own protocol on TCP 54921 (notes in DocBox's CLAUDE.md)
 - [ ] GitHub, once the window has been used a while. Waits for a clear yes
@@ -16,6 +18,5 @@ Agreed order (Dec 22, 2026). Each step waits for a go-ahead.
 Ideas
 - Show the suggested cut at the fold and let it be dragged (scanner window)
 - Trim bare scanner glass around small books
-- Split, Stitch and Book in the scanner window (now command line only)
 - Scanner window on Windows: finding the scanner needs another way there (typing its address already works)
 - Front and back of postcards: dropped (no postcards left to scan)

@@ -20,12 +20,17 @@ but pictures from anywhere can be dropped into the window.
 - Pick the size, resolution, and color or B&W, then **Scan**. Each scan shows large, with
   a dashed box around what's kept: drag its sides, or draw a new one.
 - By itself it finds the edges, turns text upright and straightens. Each can be switched off.
+- **Flatten Book** makes two flat pages from a scan of an open book. If the second scan, with
+  the book turned around, is in the row too, it's found and used by itself.
+- **Stitch** joins overlapping pieces: click the first in the row, Shift-click the last, then Stitch.
+- **Split Photos** makes one straightened picture of each photo on the glass.
+- These work from the scans as they came off the glass, whatever crop or turn is set.
 - **Whiten paper** takes out the paper's color and print showing through from the back.
 - Every scan waits in the row along the bottom. Drag to reorder. They're still there if you quit.
 - **Save** makes numbered pictures (`Trip-001.jpg`, `Trip-002.jpg`...) or one PDF of them all.
   You choose the prefix; the number counts on, and Reset starts it at 1. Nothing is ever
   overwritten: taken numbers are skipped.
-- **Bring Back** undoes a save's clearing of the row, or a delete.
+- **Bring Back** undoes the last save's clearing of the row, delete, flatten, stitch or split.
 
 ## Photos
 

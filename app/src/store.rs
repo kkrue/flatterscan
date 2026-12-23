@@ -91,7 +91,33 @@ impl Settings {
 pub struct Session {
     pub sheets: Vec<Sheet>,
     /// Saved or deleted groups that can still be brought back, and where they were.
-    pub gone: Vec<(usize, Vec<Sheet>)>,
+    pub gone: Vec<Gone>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(from = "AnyGone")]
+pub struct Gone {
+    pub at: usize,
+    pub sheets: Vec<Sheet>,
+    /// What was made from them (flat pages, a stitched picture): goes when they come back.
+    pub made: Vec<String>,
+}
+
+/// The first version kept only the place and the scans.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum AnyGone {
+    Now { at: usize, sheets: Vec<Sheet>, made: Vec<String> },
+    First(usize, Vec<Sheet>),
+}
+
+impl From<AnyGone> for Gone {
+    fn from(g: AnyGone) -> Self {
+        match g {
+            AnyGone::Now { at, sheets, made } => Gone { at, sheets, made },
+            AnyGone::First(at, sheets) => Gone { at, sheets, made: vec![] },
+        }
+    }
 }
 
 pub fn dir() -> PathBuf {
@@ -132,8 +158,8 @@ pub fn session() -> Session {
     let mut s: Session = load("session.json");
     let there = |x: &Sheet| waiting().join(&x.file).is_file();
     s.sheets.retain(there);
-    s.gone.iter_mut().for_each(|(_, g)| g.retain(there));
-    s.gone.retain(|(_, g)| !g.is_empty());
+    s.gone.iter_mut().for_each(|g| g.sheets.retain(there));
+    s.gone.retain(|g| !g.sheets.is_empty());
     s
 }
 
@@ -170,6 +196,14 @@ mod tests {
         assert_eq!((s.area(glass), s.can_lie()), ((1800, 1200), true));
         s.sideways = false;
         assert_eq!(s.area(glass), (1200, 1800));
+    }
+
+    #[test]
+    fn older_session_still_loads() {
+        let one = r#"{"file":"a.jpg","size":[1,2],"dpi":300,"turn":0,"area":null,"white":false,"level":0.4}"#;
+        let s: Session = serde_json::from_str(&format!(r#"{{"sheets":[{one}],"gone":[[3,[{one}]]]}}"#)).unwrap();
+        assert_eq!((s.sheets.len(), s.gone[0].at, s.gone[0].sheets.len()), (1, 3, 1));
+        assert_eq!(serde_json::from_str::<Session>(&serde_json::to_string(&s).unwrap()).unwrap(), s);
     }
 
     #[test]

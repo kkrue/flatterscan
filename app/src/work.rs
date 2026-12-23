@@ -1,6 +1,6 @@
 //! The slow jobs, each on a thread of its own, reporting back to the window.
 
-use anyhow::{Context, Result};
+use anyhow::{bail, Context, Result};
 use eframe::egui;
 use image::{imageops, ImageDecoder, RgbImage};
 use std::path::{Path, PathBuf};
@@ -29,6 +29,112 @@ pub enum Msg {
     Edges(String, Option<flatterscan::PageBox>),
     Saved(Result<(Vec<PathBuf>, u32)>),
     Folder(PathBuf),
+    Made(Result<Made>),
+}
+
+/// What Flatten Book, Stitch or Split Photos came up with.
+pub struct Made {
+    pub sheets: Vec<(Sheet, RgbImage)>,
+    /// The scans it was made from.
+    pub used: Vec<String>,
+    pub notes: Vec<String>,
+}
+
+/// A scan as it came off the glass (cropping and turning don't count here), and whether it's gray.
+fn raw(s: &Sheet) -> Result<(RgbImage, bool)> {
+    let img = sheet::open(&store::waiting().join(&s.file))?;
+    let gray = !img.color().has_color();
+    Ok((img.into_rgb8(), gray))
+}
+
+/// A picture made here, as a scan of its own. Kept as PNG, so nothing is lost on the way.
+fn made(img: RgbImage, gray: bool, dpi: u32, turn: u32, level: f32) -> Result<(Sheet, RgbImage)> {
+    let (size, small) = (img.dimensions(), shrunk(&img, SMALL));
+    let file = store::new_file("png")?;
+    std::fs::write(&file, export::png(&export::like(img, gray), dpi)?).context("couldn't keep the result")?;
+    let name = file.file_name().unwrap_or_default().to_string_lossy().into_owned();
+    Ok((Sheet { file: name, size, dpi, turn, area: None, white: false, level, spread: false }, small))
+}
+
+/// `with` is the second scan of the spread, if it was chosen; else it's looked for among `others`.
+fn book(s: &Sheet, with: Option<&Sheet>, others: &[Sheet]) -> Result<Made> {
+    let dpi = Some(s.dpi as f32);
+    let (a, gray) = raw(s)?;
+    let mut used = vec![s.file.clone()];
+    let mut scans = vec![a];
+    match with {
+        Some(w) => {
+            if w.dpi != s.dpi {
+                bail!("Those two were scanned at different resolutions.");
+            }
+            let b = raw(w)?.0;
+            if !flatterscan::same_spread(&scans[0], &b, dpi) {
+                bail!("Those two don't show the same pages.");
+            }
+            scans.push(b);
+            used.push(w.file.clone());
+        }
+        None => {
+            for o in others.iter().filter(|o| o.spread && o.dpi == s.dpi) {
+                let b = raw(o)?.0;
+                if flatterscan::same_spread(&scans[0], &b, dpi) {
+                    scans.push(b);
+                    used.push(o.file.clone());
+                    break;
+                }
+            }
+        }
+    }
+    let p = flatterscan::book_pages(&scans, &flatterscan::BookOptions { dpi, ..Default::default() })?;
+    let sheets = vec![made(p.left, gray, s.dpi, 0, s.level)?, made(p.right, gray, s.dpi, 0, s.level)?];
+    Ok(Made { sheets, used, notes: p.notes })
+}
+
+fn stitch(pieces: &[Sheet]) -> Result<Made> {
+    if pieces.iter().any(|p| p.dpi != pieces[0].dpi) {
+        bail!("The pieces have to be scanned at the same resolution.");
+    }
+    let mut gray = true;
+    let mut imgs = vec![];
+    for p in pieces {
+        let (i, g) = raw(p)?;
+        gray &= g;
+        imgs.push(i);
+    }
+    let out = flatterscan::stitch(&imgs, &flatterscan::StitchOptions { dpi: Some(pieces[0].dpi as f32), ..Default::default() })?;
+    let mut notes = out.notes;
+    match out.left_out.len() {
+        0 => {}
+        1 => notes.insert(0, "One piece matched none of the others, so it's still in the row.".into()),
+        n => notes.insert(0, format!("{n} pieces matched none of the others, so they're still in the row.")),
+    }
+    let used = pieces.iter().enumerate().filter(|(i, _)| !out.left_out.contains(i)).map(|(_, p)| p.file.clone()).collect();
+    Ok(Made { sheets: vec![made(out.image, gray, pieces[0].dpi, 0, pieces[0].level)?], used, notes })
+}
+
+fn split(scans: &[Sheet]) -> Result<Made> {
+    let mut m = Made { sheets: vec![], used: vec![], notes: vec![] };
+    for s in scans {
+        let (img, gray) = raw(s)?;
+        let photos = flatterscan::split_photos(&img, &flatterscan::SplitOptions { dpi: Some(s.dpi as f32), ..Default::default() });
+        if photos.is_empty() {
+            continue;
+        }
+        m.used.push(s.file.clone());
+        for p in photos {
+            m.notes.extend(p.note);
+            // Which way up the glass was turned goes for every photo on it.
+            m.sheets.push(made(p.image, gray, s.dpi, s.turn, s.level)?);
+        }
+    }
+    if m.sheets.is_empty() {
+        bail!("No photos found.");
+    }
+    if m.used.len() < scans.len() {
+        m.notes.push("No photos were found on some of the scans, so they're still in the row.".into());
+    }
+    m.notes.dedup();
+    Ok(m)
 }
 
 pub struct Work {
@@ -49,12 +155,25 @@ fn shrunk(img: &RgbImage, most: u32) -> RgbImage {
     imageops::thumbnail(img, ((img.width() as f64 * k) as u32).max(1), ((img.height() as f64 * k) as u32).max(1))
 }
 
+/// The resolution of a scan that doesn't say, and whether that's certain: its
+/// size fits the area asked for, or the whole glass, at one the scanner has.
+fn tell_dpi(size: (u32, u32), o: &Opts, caps: &Caps) -> (u32, bool) {
+    let off = |d: u32, a: (u32, u32)| (a.0 * d / 300).abs_diff(size.0) + (a.1 * d / 300).abs_diff(size.1);
+    let glass = (caps.max_w, caps.max_h);
+    let best = caps.dpis.iter().flat_map(|d| [o.area, glass, (2550, 3300)].map(|a| (off(*d, a), *d))).min();
+    match best {
+        Some((off, d)) if off * 50 < size.0 + size.1 => (d, true),
+        _ => ((size.0 * 300 / o.area.0.max(1)).max(50), false),
+    }
+}
+
 /// A sheet for a file already in the waiting folder.
 fn sheet_for(file: &Path, dpi: u32, auto: Auto, white: bool, level: f32) -> Result<(Sheet, RgbImage)> {
     let img = sheet::open(file)?.into_rgb8();
     let (area, turn) = sheet::look_at(&img, dpi, auto);
     let name = file.file_name().unwrap_or_default().to_string_lossy().into_owned();
-    Ok((Sheet { file: name, size: img.dimensions(), dpi, turn, area, white, level }, shrunk(&img, SMALL)))
+    let spread = flatterscan::is_spread(&img, Some(dpi as f32));
+    Ok((Sheet { file: name, size: img.dimensions(), dpi, turn, area, white, level, spread }, shrunk(&img, SMALL)))
 }
 
 /// A picture from elsewhere, copied into the waiting folder.
@@ -129,17 +248,16 @@ impl Work {
             let done = (|| {
                 let mut data = block(scanner::scan_page(&url, &caps, &o))?;
                 let mut i = scanner::jpeg_info(&data)?;
+                let mut sure = true;
                 if flatterscan::stored_dpi(&data).is_none() {
-                    // It doesn't say, so go by how wide it came out.
-                    let seen = i.w * 300 / o.area.0.max(1);
-                    i.dpi = caps.dpis.iter().copied().min_by_key(|d| d.abs_diff(seen)).unwrap_or(o.dpi);
+                    (i.dpi, sure) = tell_dpi((i.w, i.h), &o, &caps);
                 }
                 if i.dpi.abs_diff(o.dpi) > 5 && caps.dpis.contains(&o.dpi) {
                     send(Msg::Note(format!("The scanner sent this at {} dpi instead of {}.", i.dpi, o.dpi)));
                 }
                 // More than was asked for: some scanners always send the whole glass.
                 let want = (o.area.0 * i.dpi / 300, o.area.1 * i.dpi / 300);
-                let much = i.w > want.0 + i.dpi / 8 || i.h > want.1 + i.dpi / 8;
+                let much = sure && (i.w > want.0 + i.dpi / 8 || i.h > want.1 + i.dpi / 8);
                 // Or color when B&W was asked for.
                 let tint = !o.color && i.parts == 3;
                 if much || tint {
@@ -193,6 +311,18 @@ impl Work {
         self.run(move |send| send(Msg::Saved(export::save(&store::waiting(), &sheets, &dir, &prefix, number, f))));
     }
 
+    pub fn book(&self, s: Sheet, with: Option<Sheet>, others: Vec<Sheet>) {
+        self.run(move |send| send(Msg::Made(book(&s, with.as_ref(), &others))));
+    }
+
+    pub fn stitch(&self, pieces: Vec<Sheet>) {
+        self.run(move |send| send(Msg::Made(stitch(&pieces))));
+    }
+
+    pub fn split(&self, scans: Vec<Sheet>) {
+        self.run(move |send| send(Msg::Made(split(&scans))));
+    }
+
     /// The folder picker. Must be called from the window's own thread.
     pub fn pick_folder(&self, now: PathBuf) {
         let (tx, ctx) = (self.tx.clone(), self.ctx.clone());
@@ -212,6 +342,17 @@ impl Work {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scans_that_do_not_say_their_resolution() {
+        let caps = Caps { dpis: vec![100, 200, 300, 600], max_w: 2550, max_h: 3507, ..Default::default() };
+        let photo = Opts { dpi: 300, color: true, area: (1200, 1800) };
+        assert_eq!(tell_dpi((1200, 1800), &photo, &caps), (300, true));
+        assert_eq!(tell_dpi((2400, 3600), &photo, &caps), (600, true));
+        // Asked for a photo, sent the whole glass at 200.
+        assert_eq!(tell_dpi((1700, 2338), &photo, &caps), (200, true));
+        assert_eq!(tell_dpi((1978, 2576), &Opts { area: (2550, 3507), ..photo }, &caps), (232, false));
+    }
 
     #[test]
     fn camera_notes_are_carried_out() {
