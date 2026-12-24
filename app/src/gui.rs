@@ -2,7 +2,6 @@
 //! its crop box, and its tools beside it. Bottom: every scan so far.
 
 use eframe::egui::{self, Color32, RichText, Sense, Stroke, Vec2};
-use flatterscan::PageBox;
 use image::RgbImage;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -39,8 +38,8 @@ struct Large {
     lens: Option<egui::TextureHandle>,
     /// The texture, and the whitening and crop it was made with.
     made: Option<(Sheet, egui::TextureHandle)>,
-    /// What the view centers on: what was scanned, not the glass around it.
-    focus: Option<PageBox>,
+    /// Shown alone, with room to turn it, and not the glass around it.
+    alone: bool,
 }
 
 pub struct App {
@@ -641,7 +640,7 @@ impl App {
                     let l = self.look.as_mut().unwrap();
                     (l.sheet.area, l.found.0) = (Some(b), Some(b));
                     if let Some(l) = self.large.as_mut().filter(|l| l.file == f) {
-                        l.focus = None;
+                        l.alone = false;
                     }
                 }
                 None => self.say("Couldn't tell where the edges are. Drag a box around it.", true),
@@ -649,9 +648,6 @@ impl App {
             Msg::Edges(f, b) => match (b, self.ses.sheets.iter_mut().find(|s| s.file == f)) {
                 (Some(b), Some(s)) => {
                     s.area = Some(b);
-                    if let Some(l) = self.large.as_mut().filter(|l| l.file == f) {
-                        l.focus = Some(b);
-                    }
                     self.keep();
                 }
                 (None, Some(_)) => self.say("Couldn't tell where the edges are. Drag a box around it.", true),
@@ -1258,6 +1254,7 @@ let app = if self.set.editor.exists() { self.set.editor.file_stem().unwrap_or_de
         if icon(&mut strip, Icon::Magnifier, self.set.magnify, "Magnifier: every pixel of the scan where you point") {
             self.set.magnify = !self.set.magnify;
         }
+        let turned = (s.turn, s.mirror) != (before.turn, before.mirror);
         if whole {
             s.area = None;
         }
@@ -1267,7 +1264,7 @@ let app = if self.set.editor.exists() { self.set.editor.file_stem().unwrap_or_de
             self.work.large(s.file.clone(), s.dpi, s.smooth);
             self.crop = CropView::default();
             // A preview starts with the whole glass.
-            self.large = Some(Large { focus: s.area.filter(|_| !looking), file: s.file.clone(), base: None, full: None, smooth: s.smooth, paper: None, lens: None, made: None });
+            self.large = Some(Large { alone: !looking, file: s.file.clone(), base: None, full: None, smooth: s.smooth, paper: None, lens: None, made: None });
         }
         if let Some(l) = self.large.as_mut().filter(|l| l.smooth != s.smooth) {
             // The old picture stays up until the other is ready.
@@ -1275,6 +1272,11 @@ let app = if self.set.editor.exists() { self.set.editor.file_stem().unwrap_or_de
             self.work.large(s.file.clone(), s.dpi, s.smooth);
         }
         let l = self.large.as_mut().unwrap();
+        if turned && s.area.is_some() {
+            l.alone = true;
+        } else if whole && looking {
+            l.alone = false;
+        }
         let down = ui.input(|i| i.pointer.any_down());
         if let Some(base) = &l.base {
             // Turning and cropping don't change this picture, unless it's whitened by what's in the box.
@@ -1284,9 +1286,9 @@ let app = if self.set.editor.exists() { self.set.editor.file_stem().unwrap_or_de
             }
         }
         let mut view = part(ui, page);
-        match (&l.made, &l.base) {
-            (Some((_, t)), Some(base)) if page.width() > 60.0 && page.height() > 60.0 => {
-                self.crop.show(&mut view, page.size(), (t, base), s.size, (s.turn, s.mirror), s.dpi as f64, l.focus, &mut s.area);
+        match &l.made {
+            Some((_, t)) if page.width() > 60.0 && page.height() > 60.0 => {
+                self.crop.show(&mut view, page.size(), t, s.size, (s.turn, s.mirror), s.dpi as f64, l.alone, &mut s.area);
             }
             _ => {
                 view.centered_and_justified(|ui| ui.spinner());
