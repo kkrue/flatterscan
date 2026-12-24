@@ -16,15 +16,15 @@ Agreed order (Dec 22, 2026). Each step waits for a go-ahead.
 - [x] Preview: a quick coarse scan of the whole glass, the edges found or a box drawn, then Scan or Add Page scans only the box (Dec 23, 2026; for 0.1.2)
 - [x] Smarter Find Edges, from the outside in: spreads inward from the edge of the glass through whatever is calm, then settles on the straight edges around what's left. Any lid, or none (Dec 23, 2026; for 0.1.2)
 - [ ] Crop box: Enter makes the rest of the scan disappear, leaving only what's inside the box. As in DocBox: for good, the cropped-out part isn't kept, so Undo can't bring it back (Dec 23, 2026; for a later version)
-- [x] Find Edges by lines first, Kurt's idea: from each side inward to the first step, then semi-continuous lines through those spots; a side must stop where its neighbours are (Dec 23, 2026; for 0.1.2). Recipe Box and DocBox keep the careful check, since they cut for good
+- [x] Find Edges by lines first, Kurt's idea: from each side inward to the first step, then semi-continuous lines through those spots; a side must stop where its neighbours are (Dec 23, 2026; for 0.1.2). Released in 0.1.2; DocBox uses it since its 0.1.1. Recipe Box doesn't look for edges
 - [ ] Descreen: try it on a real 600 dpi scan of something printed
-- [ ] Scanner window: try it on the real scanner, photo sizes and 600 dpi especially
+- [x] Scanner window: try it on the real scanner, photo sizes and 600 dpi especially (Dec 23, 2026, on the Brother and the Epson)
 - [ ] Scanner window: 1200 x 1200 dpi on the Brother (not yet). Over eSCL it only offers 100 to 600, so this needs Brother's own protocol on TCP 54921
 - [x] Updates itself from GitHub releases (Dec 22, 2026)
 - [x] GitHub (Dec 22, 2026)
 - [x] Linux versions, x86_64 and arm64 (Dec 23, 2026); used on a Raspberry Pi
 - [x] Plug into Recipe Box (Dec 22, 2026)
-- [ ] Plug into DocBox
+- [x] Plug into DocBox (Dec 22, 2026; the new edge finder Dec 23)
 
 Ideas
 - Show the suggested cut at the fold and let it be dragged (scanner window)
