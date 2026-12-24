@@ -1,4 +1,4 @@
-use flatterscan::{find_outline, PageBox};
+use flatterscan::{find_edges, find_outline, PageBox};
 use image::{Rgb, RgbImage};
 
 const MM: f64 = 200.0 / 25.4;
@@ -67,4 +67,40 @@ fn leaves_alone_what_it_should() {
         if line || title { [50.0; 3] } else { [250.0; 3] }
     };
     assert_eq!(find_outline(&glass([250.0; 3], &all, text), Some(200.0)), None);
+}
+
+/// Kurt's rule: it's the lines that count. Dust all over, and a side that fades into the lid for a third of its length.
+#[test]
+fn broken_lines_and_dust() {
+    for back in [[60.0, 62.0, 66.0], [200.0; 3], [250.0; 3]] {
+        let b = at(30.0, 40.0, 130.0, 180.0, 1.0);
+        let fading = |u: f64, v: f64| {
+            let k = if v > 30.0 { ((65.0 - u) / 25.0).clamp(0.0, 1.0) } else { 1.0 };
+            let p = picture(u, v);
+            std::array::from_fn(|i| p[i] * k + back[i] * (1.0 - k))
+        };
+        let mut img = glass(back, &b, fading);
+        for i in 0..60u32 {
+            let (x, y) = (i * 7919 % 1690, i * 6101 % 2330);
+            for (dx, dy) in (0..8).flat_map(|v| (0..8).map(move |u| (u, v))) {
+                img.put_pixel(x + dx, y + dy, flatterscan::image::Rgb([128; 3]));
+            }
+        }
+        close(find_edges(&img, Some(200.0)), &b);
+    }
+}
+
+/// White on white, only print to be seen: nothing may be cut off.
+#[test]
+fn a_heading_is_no_edge() {
+    let all = at(-10.0, -10.0, 300.0, 400.0, 0.0);
+    let page = |u: f64, v: f64| {
+        let title = (-120.0..-116.5).contains(&v) && u.abs() < 80.0 && (u * 1.7).rem_euclid(3.0) < 2.0;
+        let photo = (-60.0..60.0).contains(&v) && (-70.0..70.0).contains(&u) && (v + 60.0).rem_euclid(40.0) < 34.0;
+        if title { [40.0; 3] } else if photo { picture(u, v) } else { [251.0; 3] }
+    };
+    let img = glass([251.0; 3], &all, page);
+    if let Some(b) = find_edges(&img, Some(200.0)) {
+        assert!(b.corners()[0].1 < 25.0 * MM, "the title is cut off: {b:?}");
+    }
 }

@@ -3,7 +3,7 @@
 //! by matching the two pictures: scanners are a few millimetres off about where
 //! the glass begins.
 
-use flatterscan::{find_page, PageBox};
+use flatterscan::{find_edges, PageBox};
 use image::{imageops, GrayImage, RgbImage};
 
 use crate::scanner::Caps;
@@ -61,7 +61,7 @@ impl Look {
         }
         // Nobody touched the box, so look for the edges again on the better picture. They must be about there.
         let near = 2.5 / 25.4 * dpi as f64;
-        let again = find_page(scan, Some(dpi as f32)).filter(|a| a.corners().iter().zip(on.corners()).all(|(p, q)| (p.0 - q.0).hypot(p.1 - q.1) < near));
+        let again = find_edges(scan, Some(dpi as f32)).filter(|a| a.corners().iter().zip(on.corners()).all(|(p, q)| (p.0 - q.0).hypot(p.1 - q.1) < near));
         Some(again.unwrap_or(on))
     }
 }

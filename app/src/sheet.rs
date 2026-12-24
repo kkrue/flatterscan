@@ -2,7 +2,7 @@
 //! cropping, turning and whitening happen when it's shown and when it's saved.
 
 use anyhow::{Context, Result};
-use flatterscan::{cut_page, descreen, find_outline, find_page, text_tilt, text_turns, whiten, PageBox};
+use flatterscan::{cut_page, descreen, find_edges, text_tilt, text_turns, whiten, PageBox};
 use image::{imageops, DynamicImage, RgbImage};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
@@ -60,15 +60,9 @@ pub fn open(file: &Path) -> Result<DynamicImage> {
     r.decode().with_context(|| format!("couldn't read {} as a picture", file.file_name().unwrap_or_default().to_string_lossy()))
 }
 
-/// The box around what's on the glass. The first way knows paper on a white lid
-/// very well; the other takes any lid, or none, but is less exact.
+/// The box around what's on the glass.
 pub fn edges(img: &RgbImage, dpi: u32) -> Option<PageBox> {
-    let all = img.width() as f64 * img.height() as f64;
-    let first = find_page(img, Some(dpi as f32));
-    if first.is_some_and(|b| b.w * b.h < 0.9 * all) {
-        return first;
-    }
-    find_outline(img, Some(dpi as f32)).or(first)
+    find_edges(img, Some(dpi as f32))
 }
 
 /// The box and the turn for a fresh scan.

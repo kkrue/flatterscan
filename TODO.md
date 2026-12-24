@@ -16,7 +16,7 @@ Agreed order (Dec 22, 2026). Each step waits for a go-ahead.
 - [x] Preview: a quick coarse scan of the whole glass, the edges found or a box drawn, then Scan or Add Page scans only the box (Dec 23, 2026; for 0.1.2)
 - [x] Smarter Find Edges, from the outside in: spreads inward from the edge of the glass through whatever is calm, then settles on the straight edges around what's left. Any lid, or none (Dec 23, 2026; for 0.1.2)
 - [ ] Crop box: Enter makes the rest of the scan disappear, leaving only what's inside the box. As in DocBox: for good, the cropped-out part isn't kept, so Undo can't bring it back (Dec 23, 2026; for a later version)
-- [ ] Find Edges by lines first (Kurt's idea, Dec 23, 2026; waits for a go-ahead): look for semi-continuous lines, gaps allowed, that make up the sides of the thing on the glass. A box whose sides are such lines stands on its own, so a speck can't veto it. Recipe Box and DocBox keep the careful check, since they cut for good
+- [x] Find Edges by lines first, Kurt's idea: from each side inward to the first step, then semi-continuous lines through those spots; a side must stop where its neighbours are (Dec 23, 2026; for 0.1.2). Recipe Box and DocBox keep the careful check, since they cut for good
 - [ ] Descreen: try it on a real 600 dpi scan of something printed
 - [ ] Scanner window: try it on the real scanner, photo sizes and 600 dpi especially
 - [ ] Scanner window: 1200 x 1200 dpi on the Brother (not yet). Over eSCL it only offers 100 to 600, so this needs Brother's own protocol on TCP 54921

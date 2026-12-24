@@ -25,7 +25,7 @@ pub use book::{book_pages, has_fold, is_picture, is_spread, same_spread, upright
 pub use image;
 pub use matching::Rigid;
 pub use page::{cut_page, find_page, PageBox};
-pub use outline::find_outline;
+pub use outline::{find_edges, find_outline};
 pub use pdf::write_pdf;
 pub use split::{split_photos, Photo, SplitOptions};
 pub use stitch::{stitch, StitchOptions, Stitched};
