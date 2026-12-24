@@ -500,7 +500,7 @@ impl Work {
 
     pub fn edges(&self, file: String, dpi: u32) {
         self.run(move |send| {
-            let b = sheet::open(&store::waiting().join(&file)).ok().and_then(|i| flatterscan::find_page(&i.into_rgb8(), Some(dpi as f32)));
+            let b = sheet::open(&store::waiting().join(&file)).ok().and_then(|i| sheet::edges(&i.into_rgb8(), dpi));
             send(Msg::Edges(file, b));
         });
     }
