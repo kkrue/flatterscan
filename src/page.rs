@@ -99,7 +99,11 @@ fn search(m: &GrayImage, dpi: f64, slack: f64) -> Option<PageBox> {
         let (x, y) = up((b.x, b.y));
         PageBox { x, y, w: b.w * f, h: b.h * f, angle: b.angle }
     };
-    let blank = |b: &PageBox| blank_outside(&g, limit - 1.5, mm, b, f, slack > 4.5);
+    // JPEG leaves smudges up to a block (16 pixels) around anything. On a coarse scan that's several millimetres.
+    let rim = (2.0 * mm).max(17.0 / f);
+    // And they make a speck of dust look like more than it is.
+    let coarse = dpi < 150.0;
+    let blank = |b: &PageBox| blank_outside(&g, limit - 1.5, mm, b, f, rim, slack > 4.5, coarse);
     solid(&g, limit, mm)
         .map(|(fr, flush)| {
             // Onto the real edge at full size; sides at the end of the glass stay there.
@@ -220,7 +224,7 @@ fn faint(g: &Gray, lid: f32, mm: f64) -> Option<PageBox> {
                 let (p, far) = (spot(k, e), 4.0 * (w + h));
                 let mut fr = Frame { mid: p, angle: tilt(k, e), reach: [far; 4] };
                 fr.reach[k] = 0.0;
-                blank_outside(g, lid - 6.0, mm, &PageBox::from(&fr), 1.0, false)
+                blank_outside(g, lid - 6.0, mm, &PageBox::from(&fr), 1.0, 2.0 * mm, false, false)
             })
         })
         .collect();
@@ -321,16 +325,18 @@ fn outermost(g: &Gray, side: usize, lid: f32, mm: f64) -> Option<Edge> {
 }
 
 /// Is there really nothing but blank glass, dust and shadow outside the box?
-/// `dirty`: the lid isn't the cleanest, so lone dark specks are fine too.
-fn blank_outside(g: &Gray, limit: f32, mm: f64, b: &PageBox, f: f64, dirty: bool) -> bool {
+/// `rim`: how far around the box doesn't matter. `dirty`: the lid isn't the cleanest,
+/// so lone dark specks are fine too. `coarse`: specks look bigger, and are fine too.
+#[allow(clippy::too_many_arguments)]
+fn blank_outside(g: &Gray, limit: f32, mm: f64, b: &PageBox, f: f64, rim: f64, dirty: bool, coarse: bool) -> bool {
     let b = PageBox { x: (b.x + 0.5) / f - 0.5, y: (b.y + 0.5) / f - 0.5, w: b.w / f, h: b.h / f, angle: b.angle };
-    let rim = 2.0 * mm;
+    let end = 2.0 * mm;
     let mut on: Vec<bool> = (0..g.w * g.h)
         .map(|i| {
             let (x, y) = ((i % g.w) as f64, (i / g.w) as f64);
             let (u, v) = b.within(x, y);
             let outside = u.abs() > b.w / 2.0 + rim || v.abs() > b.h / 2.0 + rim;
-            let edge = x < rim || y < rim || x > g.w as f64 - 1.0 - rim || y > g.h as f64 - 1.0 - rim;
+            let edge = x < end || y < end || x > g.w as f64 - 1.0 - end || y > g.h as f64 - 1.0 - end;
             outside && !edge && g.px[i] < limit
         })
         .collect();
@@ -360,11 +366,11 @@ fn blank_outside(g: &Gray, limit: f32, mm: f64, b: &PageBox, f: f64, dirty: bool
         }
         // A speck or bit of lint is short and pale; writing is dark, or longer.
         let long = (x1 - x0 + 1).max(y1 - y0 + 1) as f64 / mm;
-        if long > 2.5 {
+        if long > if coarse { 4.0 } else { 2.5 } {
             return false;
         }
-        if long > 1.2 && darkest < limit - 29.0 {
-            if !dirty {
+        if long > 2.5 || (long > 1.2 && darkest < limit - 29.0) {
+            if !dirty && !coarse {
                 return false;
             }
             specks.push(((x0 + x1) as f64 / 2.0, (y0 + y1) as f64 / 2.0));

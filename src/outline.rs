@@ -176,7 +176,7 @@ fn sides(s: &Small, thing: &[bool], deg: f32) -> Option<([Side; 4], f32)> {
         let (a, b) = if k % 2 == 0 { (y0, y1) } else { (x0, x1) };
         let len = (b - a) as f32;
         // The edge may lie further out than what was left, if the thing is as calm as the lid there.
-        let to = (rough[k] + 16).min(if k % 2 == 0 { w } else { h } / 2);
+        let to = (rough[k] + 16).min(if k % 2 == 0 { w } else { h } - 30);
         let look = |d: usize| {
             let (mut step, mut inside, mut outside) = (0, 0, 0);
             // How long this stretch of edge is, and the gap since.

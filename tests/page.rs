@@ -193,3 +193,35 @@ fn a_photo_on_an_uneven_lid() {
     // Nothing on the glass at all.
     assert_eq!(find_page(&epson(&[]), Some(300.0)), None);
 }
+
+/// A coarse preview, squeezed hard: smudges around the photo, and one speck of
+/// dust that looks bigger than it is.
+#[test]
+fn a_photo_in_a_coarse_preview() {
+    use flatterscan::image::{codecs::jpeg::JpegEncoder, imageops, load_from_memory};
+    let photo = at(0.0, 0.0, 101.0, 149.0, 0.0);
+    let mut img = glass(&photo, [40.0, 30.0, 35.0], 0.0, false);
+    let mut r = Rng(11);
+    // Something to see, right up to the edges.
+    for y in 0..(photo.h / 60.0) as u32 {
+        for x in 0..(photo.w / 90.0) as u32 {
+            let c = Rgb([(r.next() * 230.0) as u8, (r.next() * 200.0) as u8, (r.next() * 160.0) as u8]);
+            for (v, u) in (0..60).flat_map(|v| (0..90).map(move |u| (v, u))) {
+                img.put_pixel(x * 90 + u, y * 60 + v, c);
+            }
+        }
+    }
+    let (dx, dy) = (mm(15.0) as u32, mm(270.0) as u32);
+    (0..13).flat_map(|v| (0..14).map(move |u| (u, v))).for_each(|(u, v)| img.put_pixel(dx + u, dy + v, Rgb([150; 3])));
+    for quality in [15, 30, 50, 70, 90] {
+        for (w, h) in [(850, 1100), (843, 1091), (838, 1085)] {
+            let mut data = vec![];
+            JpegEncoder::new_with_quality(&mut data, quality).encode_image(&imageops::thumbnail(&img, w, h)).unwrap();
+            let seen = load_from_memory(&data).unwrap().into_rgb8();
+            let k = w as f64 / 2550.0;
+            let b = find_page(&seen, Some((k * DPI) as f32)).unwrap_or_else(|| panic!("nothing at quality {quality}, {w} wide"));
+            let c = b.corners()[2];
+            assert!((c.0 / k - photo.w).abs() < mm(1.5) && (c.1 / k - photo.h).abs() < mm(1.5), "{b:?}");
+        }
+    }
+}
