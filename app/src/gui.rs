@@ -1258,7 +1258,6 @@ let app = if self.set.editor.exists() { self.set.editor.file_stem().unwrap_or_de
         if icon(&mut strip, Icon::Magnifier, self.set.magnify, "Magnifier: every pixel of the scan where you point") {
             self.set.magnify = !self.set.magnify;
         }
-        let turned = (s.turn, s.mirror) != (before.turn, before.mirror);
         if whole {
             s.area = None;
         }
@@ -1276,9 +1275,6 @@ let app = if self.set.editor.exists() { self.set.editor.file_stem().unwrap_or_de
             self.work.large(s.file.clone(), s.dpi, s.smooth);
         }
         let l = self.large.as_mut().unwrap();
-        if turned {
-            l.focus = s.area;
-        }
         let down = ui.input(|i| i.pointer.any_down());
         if let Some(base) = &l.base {
             // Turning and cropping don't change this picture, unless it's whitened by what's in the box.
@@ -1288,9 +1284,9 @@ let app = if self.set.editor.exists() { self.set.editor.file_stem().unwrap_or_de
             }
         }
         let mut view = part(ui, page);
-        match &l.made {
-            Some((_, t)) if page.width() > 60.0 && page.height() > 60.0 => {
-                self.crop.show(&mut view, page.size(), t, s.size, (s.turn, s.mirror), s.dpi as f64, l.focus, &mut s.area);
+        match (&l.made, &l.base) {
+            (Some((_, t)), Some(base)) if page.width() > 60.0 && page.height() > 60.0 => {
+                self.crop.show(&mut view, page.size(), (t, base), s.size, (s.turn, s.mirror), s.dpi as f64, l.focus, &mut s.area);
             }
             _ => {
                 view.centered_and_justified(|ui| ui.spinner());
