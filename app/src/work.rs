@@ -302,9 +302,9 @@ impl Work {
     pub fn find(&self, typed: String) {
         self.run(move |send| {
             send(Msg::Scanners(if typed.trim().is_empty() {
-                scanner::find(false)
+                scanner::find_all(false)
             } else {
-                Ok(vec![Scanner { name: typed.trim().into(), url: scanner::address(&typed) }])
+                block(scanner::typed(&typed))
             }))
         });
     }
@@ -312,7 +312,7 @@ impl Work {
     /// Keeps an eye out for scanners being switched on and off, as long as the app runs.
     pub fn watch(&self) {
         self.run(|send| loop {
-            if let Ok(l) = scanner::find(true) {
+            if let Ok(l) = scanner::find_all(true) {
                 send(Msg::Seen(l));
             }
             std::thread::sleep(std::time::Duration::from_secs(5));
@@ -528,10 +528,17 @@ impl Work {
         let (tx, ctx) = (self.tx.clone(), self.ctx.clone());
         crate::dialogs::after_frame(move || {
             let mut d = rfd::FileDialog::new().set_title("Save scans in");
-            if now.is_dir() {
-                d = d.set_directory(&now);
+            // It isn't made until something is saved in it, and the picker can't start in a
+            // folder that isn't there. If it can't be made, start as near to it as possible.
+            let made = !now.is_dir() && std::fs::create_dir_all(&now).is_ok();
+            if let Some(near) = now.ancestors().find(|p| p.is_dir()) {
+                d = d.set_directory(near);
             }
             if let Some(p) = d.pick_folder() {
+                if made && p != now {
+                    // Not wanted after all. Only goes if it's empty.
+                    let _ = std::fs::remove_dir(&now);
+                }
                 let _ = tx.send(Msg::Folder(p));
                 ctx.request_repaint();
             }

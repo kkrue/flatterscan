@@ -10,6 +10,7 @@ use anyhow::{anyhow, bail, Context, Result};
 use reqwest::{Client, StatusCode, Url};
 
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 /// How long to look for scanners.
@@ -18,7 +19,8 @@ const LONGEST: Duration = Duration::from_secs(5);
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Scanner {
     pub name: String,
-    /// Its eSCL address, e.g. http://BRW123.local:80/eSCL
+    /// Its eSCL address, e.g. http://BRW123.local:80/eSCL, or "wia:" and
+    /// Windows' id for one that's used through its Windows driver.
     pub url: String,
 }
 
@@ -144,6 +146,70 @@ fn parse_zone(text: &str) -> Vec<Scanner> {
     out
 }
 
+/// The scanners on the network, and on Windows also the ones with a Windows driver.
+pub fn find_all(all: bool) -> Result<Vec<Scanner>> {
+    with_own(find(all))
+}
+
+/// The one typed in. On Windows, the ones with a Windows driver follow it.
+pub async fn typed(at: &str) -> Result<Vec<Scanner>> {
+    let one = vec![Scanner { name: at.trim().into(), url: address(at) }];
+    #[cfg(windows)]
+    {
+        // Something at that address that isn't an eSCL scanner shouldn't hide the ones that work.
+        let list = with_own(Ok(vec![]))?;
+        if !list.is_empty() {
+            return match caps(&one[0].url).await {
+                Ok(c) => with_own(Ok(vec![Scanner { name: c.name, url: one[0].url.clone() }])),
+                Err(_) => Ok(list),
+            };
+        }
+    }
+    Ok(one)
+}
+
+#[cfg(not(windows))]
+fn with_own(net: Result<Vec<Scanner>>) -> Result<Vec<Scanner>> {
+    net
+}
+
+/// One that does both is used over the network, without the driver in between.
+#[cfg(windows)]
+fn with_own(net: Result<Vec<Scanner>>) -> Result<Vec<Scanner>> {
+    let own = crate::wia::find().unwrap_or_default();
+    if own.is_empty() {
+        return net;
+    }
+    let mut list = net.unwrap_or_default();
+    for (name, id) in own {
+        if !list.iter().any(|s| !s.url.starts_with(WIA) && crate::wia::same_model(&s.name, &name)) {
+            list.push(Scanner { name, url: format!("{WIA}{id}") });
+        }
+    }
+    Ok(list)
+}
+
+/// Marks a scanner that's used through its Windows driver.
+#[cfg(windows)]
+const WIA: &str = "wia:";
+
+#[cfg(windows)]
+fn wia_page(id: &str, c: &Caps, o: &Opts, stop: &Arc<AtomicBool>) -> Result<Option<Vec<u8>>> {
+    let (x, y) = (o.from.0.min(c.max_w.saturating_sub(16)), o.from.1.min(c.max_h.saturating_sub(16)));
+    let ask = crate::wia::Ask {
+        dpi: c.dpis.iter().copied().min_by_key(|d| d.abs_diff(o.dpi)).unwrap_or(300),
+        color: (o.color && c.color) || !c.gray,
+        area: (x, y, o.area.0.min(c.max_w - x), o.area.1.min(c.max_h - y)),
+    };
+    let Some((p, dpi)) = crate::wia::scan(id, &ask, stop)? else { return Ok(None) };
+    let img: image::DynamicImage = if p.parts == 1 {
+        image::GrayImage::from_raw(p.w, p.h, p.data).context("the picture is incomplete")?.into()
+    } else {
+        image::RgbImage::from_raw(p.w, p.h, p.data).context("the picture is incomplete")?.into()
+    };
+    crate::export::jpeg(&img, dpi).map(Some)
+}
+
 // ---------------------------------------------------------------- talking to it
 
 fn client(url: &str) -> Result<Client> {
@@ -204,6 +270,11 @@ fn parse_caps(xml: &str) -> Result<Caps> {
 }
 
 pub async fn caps(url: &str) -> Result<Caps> {
+    #[cfg(windows)]
+    if let Some(id) = url.strip_prefix(WIA) {
+        let g = crate::wia::glass(id)?;
+        return Ok(Caps { name: String::new(), dpis: g.dpis, color: g.color, gray: g.gray, max_w: g.max_w, max_h: g.max_h });
+    }
     let r = client(url)?.get(format!("{url}/ScannerCapabilities")).send().await.map_err(unreachable)?;
     if !r.status().is_success() {
         bail!("There's something at {url}, but it doesn't answer as a scanner (it said {}).", r.status());
@@ -230,7 +301,11 @@ fn settings_xml(c: &Caps, o: &Opts) -> String {
 
 /// Scan what's on the glass: a JPEG.
 /// `None` if `stop` was set on the way.
-pub async fn scan_page(url: &str, caps: &Caps, o: &Opts, stop: &AtomicBool) -> Result<Option<Vec<u8>>> {
+pub async fn scan_page(url: &str, caps: &Caps, o: &Opts, stop: &Arc<AtomicBool>) -> Result<Option<Vec<u8>>> {
+    #[cfg(windows)]
+    if let Some(id) = url.strip_prefix(WIA) {
+        return wia_page(id, caps, o, stop);
+    }
     let cl = client(url)?;
     let r = cl
         .post(format!("{url}/ScanJobs"))

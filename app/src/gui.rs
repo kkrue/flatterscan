@@ -794,7 +794,7 @@ impl App {
                 }
             });
         } else if let Some(c) = &self.caps {
-            ui.add(egui::Label::new(RichText::new(&c.name).color(look::SOFT)).truncate());
+            ui.add(egui::Label::new(RichText::new(if c.name.is_empty() { &self.list[self.at].name } else { &c.name }).color(look::SOFT)).truncate());
         }
         if let Some(i) = switch {
             self.at = i;

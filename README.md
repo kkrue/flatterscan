@@ -26,8 +26,10 @@ Download it from [Releases](https://github.com/kkrue/flatterscan/releases/latest
 When it starts it looks here for a newer version, and asks before installing it.
 
 It works with flatbed scanners on your network that speak eSCL (AirScan), as most
-made in the last ten years do. No driver needed. USB-only scanners aren't supported,
-but pictures from anywhere can be dropped into the window.
+made in the last ten years do. No driver needed. On Windows it also uses any scanner that
+Windows has a driver for, USB ones included: if Windows Fax and Scan can use it, FlatterScan
+should too. On a Mac and Linux, USB-only scanners aren't supported, but pictures
+from anywhere can be dropped into the window.
 
 - Pick the size, resolution, and color or B&W, then **Scan**. Each scan shows large, with
   a dashed box around what's kept: drag its sides, or draw a new one.

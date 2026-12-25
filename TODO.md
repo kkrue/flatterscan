@@ -25,6 +25,8 @@ Agreed order (Dec 22, 2026). Each step waits for a go-ahead.
 - [x] Linux versions, x86_64 and arm64 (Dec 23, 2026); used on a Raspberry Pi
 - [x] Plug into Recipe Box (Dec 22, 2026)
 - [x] Plug into DocBox (Dec 22, 2026; the new edge finder Dec 23)
+- [x] Windows: scan through the Windows scanner driver (WIA) too, USB ones included (Dec 24, 2026; for 0.1.3). app/src/wia.rs is the same file as in Recipe Box. Tried on an Epson ET-2400
+- [x] The folder button opens the save folder even before anything has been saved in it (Dec 24, 2026; for 0.1.3)
 
 Ideas
 - Show the suggested cut at the fold and let it be dragged (scanner window)

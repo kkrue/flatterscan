@@ -1,6 +1,6 @@
 [package]
 name = "flatterscan-app"
-version = "0.1.2"
+version = "0.1.3"
 license = "MIT"
 edition = "2021"
 description = "A simple scanner window on top of the FlatterScan library"
@@ -30,6 +30,11 @@ objc2-core-foundation = { version = "0.3", default-features = false, features = 
 # File dialogs there need a runtime of their own.
 [target.'cfg(target_os = "linux")'.dependencies]
 tokio = { version = "1", features = ["rt-multi-thread"] }
+
+[target.'cfg(windows)'.dependencies]
+# Scanning through a scanner's Windows driver.
+windows = { version = "0.58", features = ["implement", "Win32_Devices_ImageAcquisition", "Win32_Foundation", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Variant"] }
+windows-core = "0.58"
 
 [build-dependencies]
 winresource = "0.1"

@@ -11,6 +11,8 @@ mod scanner;
 mod sheet;
 mod store;
 mod update;
+#[cfg(any(windows, test))]
+mod wia;
 mod work;
 
 use eframe::egui;
@@ -33,7 +35,7 @@ fn main() {
         return;
     }
     if std::env::args().nth(1).as_deref() == Some("--scanners") {
-        match scanner::find(true) {
+        match scanner::find_all(true) {
             Ok(l) => l.iter().for_each(|s| println!("{}  {}", s.name, s.url)),
             Err(e) => eprintln!("{e:#}"),
         }
